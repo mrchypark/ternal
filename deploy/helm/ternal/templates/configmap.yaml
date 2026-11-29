@@ -119,7 +119,7 @@ data:
 {{ end }}
 {{ end }}
 {{- $oidcIssuer := .Values.oidc.issuer -}}
-{{- if and (not $oidcIssuer) ((default dict .Values.goauthy).enabled | default false) -}}
+{{- if and ((default dict .Values.goauthy).enabled | default false) (or (not $oidcIssuer) (eq $oidcIssuer "http://host.docker.internal:8080/auth/v1/")) -}}
 {{- $oidcIssuer = include "ternal.goauthyIssuer" . -}}
 {{- end }}
   TERNAL_OIDC_ISSUER: {{ required "oidc.issuer is required" $oidcIssuer | quote }}

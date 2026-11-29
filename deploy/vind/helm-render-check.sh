@@ -519,11 +519,10 @@ for invalid in \
 	fi
 done
 
-# Bundled GoAuthy OIDC provider in the same namespace
+# Bundled GoAuthy OIDC provider in the same namespace (auto-resolves oidc.issuer)
 helm template ternal "$chart" -n ternal \
 	--set image.tag=render-check \
 	--set goauthy.enabled=true \
-	--set-string oidc.issuer="" \
 	--set-string goauthy.tls.secretName=goauthy-tls \
 	--set-string goauthy.tls.caConfigMap=goauthy-ca \
 	--set-string goauthy.bootstrap.masterKey=test-master-key \

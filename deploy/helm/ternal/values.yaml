@@ -126,6 +126,12 @@ gateway:
     port: null
     sectionName: ""
 
+# OIDC configuration.
+# - When goauthy.enabled=false (external OIDC provider): set oidc.issuer,
+#   oidc.clientId, oidc.redirectUrl, oidc.adminGroup, oidc.groupsClaim,
+#   optional oidc.caConfigMap, and secrets.oidcClientSecret (or existingSecret).
+# - When goauthy.enabled=true (bundled GoAuthy): oidc.issuer defaults to the
+#   in-cluster goauthy service unless overridden explicitly.
 oidc:
   issuer: http://host.docker.internal:8080/auth/v1/
   clientId: ternal
