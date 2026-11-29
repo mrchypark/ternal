@@ -132,8 +132,37 @@ oidc:
   redirectUrl: http://127.0.0.1:3000/auth/callback
   adminGroup: ternal-admins
   groupsClaim: groups
+  # Optional ConfigMap containing ca-certificates.crt for self-signed OIDC TLS.
+  caConfigMap: ""
   # Only non-secret authorization claims; exposed to the signed-in user.
   policyClaims: []
+
+# Optional bundled GoAuthy OIDC provider in the same namespace.
+goauthy:
+  enabled: false
+  image:
+    repository: ghcr.io/mrchypark/goauthy
+    tag: v0.3.30
+    digest: ""
+    pullPolicy: IfNotPresent
+  port: 18181
+  issuer: ""
+  clusterID: goauthy
+  existingSecret: ""
+  tls:
+    secretName: ""
+    caConfigMap: ""
+  bootstrap:
+    clientId: ternal
+    redirectUrl: http://127.0.0.1:3000/auth/callback
+    user: admin@ternal.local
+    subject: ternal-admin
+    roles: '["goauthy_admin"]'
+    groups: '["ternal-admins","operators"]'
+    masterKey: ""
+    oauthHmac: ""
+    clientSecret: ""
+    passwordPhc: ""
 
 session:
   ttlSeconds: 3600

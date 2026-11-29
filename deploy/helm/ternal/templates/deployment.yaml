@@ -1,0 +1,45 @@
+{{- $data := default dict .Values.data -}}
+{{- $dataMode := default "standalone" $data.mode -}}
+{{- if eq $dataMode "standalone" -}}
+{{- include "ternal.workloadValidations" . -}}
+{{- $singleNodeEnabled := (default dict $data.singleNode).enabled | default false -}}
+{{- $dataIdentity := include "ternal.dataIdentity" . -}}
+{{- with (lookup "apps/v1" "Deployment" .Release.Namespace .Release.Name) -}}
+{{- $currentIdentity := index .spec.selector.matchLabels "ternal.dev/data-identity" -}}
+{{- if ne (default "" $currentIdentity) $dataIdentity -}}
+{{- fail "data mode, cluster identity, membership, and object storage are immutable; create a new Helm release for a greenfield cluster" -}}
+{{- end -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  replicas: 1
+  {{- if $singleNodeEnabled }}
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Chart.Name }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      ternal.dev/data-identity: {{ $dataIdentity }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- with .Values.secrets.version }}
+        ternal.dev/secret-version: {{ . | quote }}
+        {{- end }}
+      labels:
+        app.kubernetes.io/name: {{ .Chart.Name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        ternal.dev/data-identity: {{ $dataIdentity }}
+    spec:
+      {{- include "ternal.podSpec" . | nindent 6 }}
+{{- end -}}

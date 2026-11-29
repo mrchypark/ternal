@@ -48,7 +48,11 @@ helm template ternal "$chart" \
 	--set-string secrets.relayAccessToken=0123456789abcdef0123456789abcdef \
 	>"$tmp/default.yaml"
 
-grep -q '^kind: StatefulSet$' "$tmp/default.yaml"
+grep -q '^kind: Deployment$' "$tmp/default.yaml"
+if grep -q '^kind: StatefulSet$' "$tmp/default.yaml"; then
+	echo "standalone render unexpectedly emitted StatefulSet" >&2
+	exit 1
+fi
 grep -q '^kind: Service$' "$tmp/default.yaml"
 grep -q 'image: "ghcr.io/mrchypark/ternal:render-check"' "$tmp/default.yaml"
 digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
@@ -465,10 +469,10 @@ single_node_render() {
 		--set-string data.objectStore.bucket=single-bucket "$@"
 }
 single_node_render >"$tmp/single.yaml"
-yq 'select(.kind=="StatefulSet")' "$tmp/single.yaml" >"$tmp/single-sts.yaml"
+yq 'select(.kind=="Deployment")' "$tmp/single.yaml" >"$tmp/single-sts.yaml"
 yq '.spec.template.spec.containers[] | select(.name=="ternal-api")' "$tmp/single-sts.yaml" >"$tmp/single-api.yaml"
 [ "$(yq '.spec.replicas' "$tmp/single-sts.yaml")" = 1 ]
-[ "$(yq '.spec.updateStrategy.type' "$tmp/single-sts.yaml")" = OnDelete ]
+[ "$(yq '.spec.strategy.type' "$tmp/single-sts.yaml")" = Recreate ]
 [ "$(yq '.spec.template.spec.initContainers | length' "$tmp/single-sts.yaml")" = 0 ]
 [ "$(yq '.spec.template.spec.volumes | length' "$tmp/single-sts.yaml")" = 1 ]
 [ "$(yq '.spec.template.spec.volumes[0].emptyDir' "$tmp/single-sts.yaml")" = '{}' ]
@@ -499,9 +503,9 @@ if yq '.env[].name' "$tmp/single-api.yaml" | grep -q "^${upstream}_"; then
 fi
 for provider in gcs azure; do
 	single_node_render --set "data.objectStore.provider=$provider" --set-string data.objectStore.azure.storageAccount=account123 >"$tmp/single-$provider.yaml"
-	[ "$(yq 'select(.kind=="StatefulSet") | .spec.template.spec.containers[0].env | map(.name) | unique | length' "$tmp/single-$provider.yaml")" = "$(yq 'select(.kind=="StatefulSet") | .spec.template.spec.containers[0].env | length' "$tmp/single-$provider.yaml")" ]
+	[ "$(yq 'select(.kind=="Deployment") | .spec.template.spec.containers[0].env | map(.name) | unique | length' "$tmp/single-$provider.yaml")" = "$(yq 'select(.kind=="Deployment") | .spec.template.spec.containers[0].env | length' "$tmp/single-$provider.yaml")" ]
 done
-[ "$(yq 'select(.kind=="StatefulSet") | .spec.template.spec.containers[0].env[] | select(.name=="TERNAL_OBJECT_STORE_AZURE_BLOB_ENDPOINT") | .value' "$tmp/single-azure.yaml")" = https://account123.blob.core.windows.net ]
+[ "$(yq 'select(.kind=="Deployment") | .spec.template.spec.containers[0].env[] | select(.name=="TERNAL_OBJECT_STORE_AZURE_BLOB_ENDPOINT") | .value' "$tmp/single-azure.yaml")" = https://account123.blob.core.windows.net ]
 for invalid in \
 	'--set data.mode=ha' '--set data.mode=local' \
 	'--set data.requireObjectStore=false' '--set operator.enabled=true' '--set anchor.enabled=true' \
@@ -514,6 +518,25 @@ for invalid in \
 		echo "unsafe durable single-node configuration accepted: $invalid" >&2; exit 1
 	fi
 done
+
+# Bundled GoAuthy OIDC provider in the same namespace
+helm template ternal "$chart" -n ternal \
+	--set image.tag=render-check \
+	--set goauthy.enabled=true \
+	--set-string oidc.issuer="" \
+	--set-string goauthy.tls.secretName=goauthy-tls \
+	--set-string goauthy.tls.caConfigMap=goauthy-ca \
+	--set-string goauthy.bootstrap.masterKey=test-master-key \
+	--set-string goauthy.bootstrap.oauthHmac=test-oauth-hmac \
+	--set-string goauthy.bootstrap.passwordPhc=test-password-phc \
+	--set-string secrets.oidcClientSecret=test-oidc-secret \
+	--set-string secrets.sessionKey=0123456789abcdef0123456789abcdef \
+	--set-string secrets.dataAdminToken=0123456789abcdef0123456789abcdef \
+	--set-string secrets.relayAccessToken=0123456789abcdef0123456789abcdef \
+	>"$tmp/goauthy.yaml"
+[ "$(yq 'select(.kind=="Deployment" and .metadata.name=="ternal-goauthy") | .spec.template.spec.containers[0].image' "$tmp/goauthy.yaml")" = "ghcr.io/mrchypark/goauthy:v0.3.30" ]
+grep -q 'TERNAL_OIDC_ISSUER: "https://ternal-goauthy.ternal.svc.cluster.local:18181"' "$tmp/goauthy.yaml"
+grep -q 'SSL_CERT_FILE' "$tmp/goauthy.yaml"
 
 # Operator cases live in their own file: the upstream controller's variable
 # names belong to the operator surface.

@@ -118,7 +118,11 @@ data:
   TERNAL_OBJECT_STORE_AZURE_EMULATOR: "0"
 {{ end }}
 {{ end }}
-  TERNAL_OIDC_ISSUER: {{ required "oidc.issuer is required" .Values.oidc.issuer | quote }}
+{{- $oidcIssuer := .Values.oidc.issuer -}}
+{{- if and (not $oidcIssuer) ((default dict .Values.goauthy).enabled | default false) -}}
+{{- $oidcIssuer = include "ternal.goauthyIssuer" . -}}
+{{- end }}
+  TERNAL_OIDC_ISSUER: {{ required "oidc.issuer is required" $oidcIssuer | quote }}
   TERNAL_OIDC_CLIENT_ID: {{ required "oidc.clientId is required" .Values.oidc.clientId | quote }}
   TERNAL_OIDC_REDIRECT_URL: {{ required "oidc.redirectUrl is required" .Values.oidc.redirectUrl | quote }}
   TERNAL_OIDC_ADMIN_GROUP: {{ required "oidc.adminGroup is required" .Values.oidc.adminGroup | quote }}

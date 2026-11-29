@@ -1,0 +1,174 @@
+{{- $g := default dict .Values.goauthy -}}
+{{- if ($g.enabled | default false) -}}
+{{- $name := include "ternal.goauthyName" . -}}
+{{- $port := int (default 18181 $g.port) -}}
+{{- $img := default dict $g.image -}}
+{{- $imgTag := default "v0.3.30" $img.tag -}}
+{{- $imgDigest := default "" $img.digest -}}
+{{- $secretName := $g.existingSecret | default $name -}}
+{{- $tlsSecret := default "" (default dict $g.tls).secretName -}}
+{{- $bootstrap := default dict $g.bootstrap -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/name: goauthy
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: goauthy
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      annotations:
+        {{- if not $g.existingSecret }}
+        checksum/goauthy-secret: {{ include (print $.Template.BasePath "/goauthy-secret.yaml") . | sha256sum }}
+        {{- end }}
+      labels:
+        app.kubernetes.io/name: goauthy
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      securityContext:
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: goauthy
+          image: "{{ default "ghcr.io/mrchypark/goauthy" $img.repository }}{{ if $imgDigest }}@{{ $imgDigest }}{{ else }}:{{ $imgTag }}{{ end }}"
+          imagePullPolicy: {{ default "IfNotPresent" $img.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+          ports:
+            - name: {{ ternary "https" "http" (ne $tlsSecret "") }}
+              containerPort: {{ $port }}
+          env:
+            - name: SQLITE_TMPDIR
+              value: /tmp
+            - name: GOAUTHY_LISTEN_ADDR
+              value: {{ printf ":%d" $port | quote }}
+            - name: GOAUTHY_ISSUER
+              value: {{ include "ternal.goauthyIssuer" . | quote }}
+            {{- if $tlsSecret }}
+            - name: GOAUTHY_TLS_CERT_FILE
+              value: /run/secrets/tls/tls.crt
+            - name: GOAUTHY_TLS_KEY_FILE
+              value: /run/secrets/tls/tls.key
+            {{- end }}
+            - name: GOAUTHY_RHIZA_PROFILE
+              value: standalone
+            - name: GOAUTHY_RHIZA_REQUIRE_OBJECT_STORE
+              value: "false"
+            - name: GOAUTHY_CLUSTER_ID
+              value: {{ default "goauthy" $g.clusterID | quote }}
+            - name: GOAUTHY_NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: GOAUTHY_DATA_DIR
+              value: /data/rhiza
+            - name: GOAUTHY_MASTER_KEY_DIR
+              value: /run/secrets/master-keys
+            - name: GOAUTHY_ACTIVE_MASTER_KEY_ID
+              value: e2e-1
+            - name: GOAUTHY_OAUTH_HMAC_SECRET_FILE
+              value: /run/secrets/goauthy/oauth-hmac
+            - name: GOAUTHY_BOOTSTRAP_CLIENT_ID
+              value: {{ default .Values.oidc.clientId $bootstrap.clientId | quote }}
+            - name: GOAUTHY_BOOTSTRAP_CLIENT_SECRET_FILE
+              value: /run/secrets/goauthy/client-secret
+            - name: GOAUTHY_BOOTSTRAP_REDIRECT_URI
+              value: {{ default .Values.oidc.redirectUrl $bootstrap.redirectUrl | quote }}
+            - name: GOAUTHY_BOOTSTRAP_USER
+              value: {{ default "admin@ternal.local" $bootstrap.user | quote }}
+            - name: GOAUTHY_BOOTSTRAP_USER_EMAIL
+              value: {{ default "admin@ternal.local" $bootstrap.user | quote }}
+            - name: GOAUTHY_BOOTSTRAP_USER_SUBJECT
+              value: {{ default "ternal-admin" $bootstrap.subject | quote }}
+            - name: GOAUTHY_BOOTSTRAP_USER_PASSWORD_PHC_FILE
+              value: /run/secrets/goauthy/password-phc
+            - name: GOAUTHY_BOOTSTRAP_USER_ROLES
+              value: {{ default "[\"goauthy_admin\"]" $bootstrap.roles | quote }}
+            - name: GOAUTHY_BOOTSTRAP_USER_GROUPS
+              value: {{ default "[\"ternal-admins\",\"operators\"]" $bootstrap.groups | quote }}
+            - name: GOAUTHY_OPEN_USER_REG
+              value: "false"
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: {{ $port }}
+              scheme: {{ ternary "HTTPS" "HTTP" (ne $tlsSecret "") }}
+            initialDelaySeconds: 2
+            periodSeconds: 3
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+            - name: master-keys
+              mountPath: /run/secrets/master-keys/e2e-1
+              subPath: e2e-1
+              readOnly: true
+            - name: goauthy-secrets
+              mountPath: /run/secrets/goauthy/oauth-hmac
+              subPath: oauth-hmac
+              readOnly: true
+            - name: goauthy-secrets
+              mountPath: /run/secrets/goauthy/client-secret
+              subPath: client-secret
+              readOnly: true
+            - name: goauthy-secrets
+              mountPath: /run/secrets/goauthy/password-phc
+              subPath: password-phc
+              readOnly: true
+            {{- if $tlsSecret }}
+            - name: tls
+              mountPath: /run/secrets/tls/tls.crt
+              subPath: tls.crt
+              readOnly: true
+            - name: tls
+              mountPath: /run/secrets/tls/tls.key
+              subPath: tls.key
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: master-keys
+          secret:
+            secretName: {{ $secretName }}
+            defaultMode: 288
+            items:
+              - key: e2e-1
+                path: e2e-1
+        - name: goauthy-secrets
+          secret:
+            secretName: {{ $secretName }}
+            defaultMode: 288
+            items:
+              - key: oauth-hmac
+                path: oauth-hmac
+              - key: client-secret
+                path: client-secret
+              - key: password-phc
+                path: password-phc
+        {{- if $tlsSecret }}
+        - name: tls
+          secret:
+            secretName: {{ $tlsSecret }}
+            defaultMode: 288
+        {{- end }}
+{{- end -}}
