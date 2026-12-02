@@ -175,10 +175,11 @@ jobs:
             for bundle in ternalctl-${{ matrix.platform }} ternal-agent-${{ matrix.platform }}; do
               grep -F "glibc 2.39 or newer" "$bundle/README.txt"
               "$bundle/pigeons" --help >/dev/null
-              first=$("$bundle/pigeons" endpoint-id --key-dir "/probe/$bundle-keys")
-              second=$("$bundle/pigeons" endpoint-id --key-dir "/probe/$bundle-keys")
+              first=$(./ternalctl-${{ matrix.platform }}/ternalctl transport-identity --key-dir "/probe/$bundle-keys")
+              second=$(./ternalctl-${{ matrix.platform }}/ternalctl transport-identity --key-dir "/probe/$bundle-keys")
               printf "%s\n" "$first" | grep -Eq "^[0-9a-f]{64}$"
               test "$first" = "$second"
+              test "$("$bundle/pigeons" check-identity --key-dir "/probe/$bundle-keys" --expected-id "$first")" = "$first"
             done
             agent="./ternal-agent-${{ matrix.platform }}/ternal-agent"
             "$agent" device-keygen /probe/device.key >/probe/device-public-key

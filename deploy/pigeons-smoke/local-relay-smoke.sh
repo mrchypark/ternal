@@ -165,6 +165,8 @@ fi
 relay_url="http://127.0.0.1:${relay_port}"
 
 bin=${TERNAL_TRANSPORT_BIN:?set TERNAL_TRANSPORT_BIN to the pinned transport binary}
+identity_cli=${TERNAL_CLI_BIN:-${TERNAL_SMOKE_TERNALCTL_BIN:-dist/bin/ternalctl}}
+[ -x "$identity_cli" ] || { echo 'set TERNAL_CLI_BIN to the matching ternalctl binary' >&2; exit 1; }
 test -x "$bin" || { echo "pigeons binary is not executable: $bin" >&2; exit 1; }
 
 ssh_port=${TERNAL_SMOKE_SSH_PORT:-40226}
@@ -206,8 +208,12 @@ if ! nc -z 127.0.0.1 "$ssh_port" >/dev/null 2>&1; then
 	exit 1
 fi
 
-mkdir -p "$work/home"
-HOME="$work/home" "$bin" roost --ssh-port "$ssh_port" \
+mkdir -p "$work/home" "$work/client-home"
+server_key_dir="$work/home/.ssh"
+client_key_dir="$work/client-home/.ssh"
+server_id=$("$identity_cli" transport-identity --key-dir "$server_key_dir")
+client_id=$("$identity_cli" transport-identity --key-dir "$client_key_dir")
+HOME="$work/home" "$bin" roost --ssh-port "$ssh_port" --key-dir "$server_key_dir" --expected-id "$server_id" \
 	--relay-url "$relay_url" >"$work/pigeons-roost.log" 2>&1 &
 pigeons_pid=$!
 
@@ -230,12 +236,13 @@ if [ -z "$endpoint" ]; then
 	cat "$work/pigeons-roost.log" >&2
 	exit 1
 fi
+[ "$endpoint" = "$server_id" ] || { echo 'roost identity differs from provisioned key' >&2; exit 1; }
 
 if [ "$managed_relay" -eq 0 ]; then
 	sleep 3
 	i=0
 	while [ "$i" -lt 8 ]; do
-		"$timeout_bin" 30 "$bin" fly --stdio "$endpoint" --relay-url "$relay_url" \
+		"$timeout_bin" 30 "$bin" fly "$endpoint" --key-dir "$client_key_dir" --expected-id "$client_id" --relay-url "$relay_url" \
 			</dev/null >"$work/proxy.out" 2>"$work/proxy.err" || true
 		head -n 1 "$work/proxy.out" | grep '^SSH-' >/dev/null 2>&1 && break
 		i=$((i + 1))
@@ -254,6 +261,8 @@ if [ "$managed_relay" -eq 0 ] && [ -n "${TERNAL_SMOKE_POST_HEALTHY_HOOK:-}" ]; t
 	TERNAL_SMOKE_RELAY_NAME=$relay_name \
 	TERNAL_SMOKE_RELAY_URL=$relay_url \
 	TERNAL_SMOKE_ENDPOINT=$endpoint \
+	TERNAL_SMOKE_CLIENT_KEY_DIR=$client_key_dir \
+	TERNAL_SMOKE_CLIENT_ID=$client_id \
 	TERNAL_TRANSPORT_BIN=$bin \
 	TERNAL_SMOKE_TIMEOUT_BIN=$timeout_bin \
 		sh "$TERNAL_SMOKE_POST_HEALTHY_HOOK"
@@ -338,7 +347,7 @@ if [ -n "$api_url" ]; then
 		set +e
 		TERNAL_API_URL="$api_url" \
 		TERNAL_DEV_HEADERS="$cli_dev_headers" \
-		HOME="$work/home" \
+		HOME="$work/client-home" \
 		TERNAL_CONFIG_DIR="$work/config" \
 		TERNAL_SESSION_COOKIE="${TERNAL_SESSION_COOKIE:-}" \
 		TERNAL_CSRF_TOKEN="$csrf_token" \
@@ -368,7 +377,7 @@ if [ -n "$api_url" ]; then
 		set +e
 		TERNAL_API_URL="$api_url" \
 		TERNAL_DEV_HEADERS="$cli_dev_headers" \
-		HOME="$work/home" \
+		HOME="$work/client-home" \
 		TERNAL_CONFIG_DIR="$work/config" \
 		TERNAL_SESSION_COOKIE="${TERNAL_SESSION_COOKIE:-}" \
 		TERNAL_CSRF_TOKEN="$csrf_token" \
@@ -403,7 +412,7 @@ if [ -n "$api_url" ]; then
 
 		TERNAL_API_URL="$api_url" \
 		TERNAL_DEV_HEADERS="$cli_dev_headers" \
-		HOME="$work/home" \
+		HOME="$work/client-home" \
 		TERNAL_CONFIG_DIR="$work/config" \
 		TERNAL_SESSION_COOKIE="${TERNAL_SESSION_COOKIE:-}" \
 		TERNAL_CSRF_TOKEN="$csrf_token" \
@@ -433,27 +442,30 @@ if [ -n "$api_url" ]; then
 
 		denied_key_dir="$work/denied-client-key-dir"
 		mkdir -p "$denied_key_dir"
-		denied_endpoint=$($bin endpoint-id --key-dir "$denied_key_dir")
+		denied_endpoint=$("$identity_cli" transport-identity --key-dir "$denied_key_dir")
 		printf '%s\n' "$denied_endpoint" | grep -E '^[[:xdigit:]]{64}$' >/dev/null || {
 			echo "pigeons did not emit a denied-client endpoint ID" >&2
 			exit 1
 		}
-		if "$timeout_bin" 10 "$bin" fly --stdio --key-dir "$denied_key_dir" "$endpoint" --relay-url "$relay_url" \
+		if "$timeout_bin" 10 "$bin" fly "$endpoint" --key-dir "$denied_key_dir" --expected-id "$denied_endpoint" --relay-url "$relay_url" \
 			</dev/null >"$work/denied-proxy.out" 2>"$work/denied-proxy.err" && \
 			head -n 1 "$work/denied-proxy.out" | grep '^SSH-' >/dev/null 2>&1; then
 			echo "managed relay admitted an ungranted client endpoint: $denied_endpoint" >&2
 			exit 1
 		fi
-		grant_callback_verified=1
-		printf 'managed relay admission smoke passed: real client grant reached SSH banner and ungranted client was denied\n'
+		printf 'managed relay admission remains unverified: a granted client reached SSH and an ungranted client produced no banner, but route and callback were not independently observed\n'
 	else
 		printf 'managed relay admission smoke skipped: set TERNAL_SMOKE_TERNALCTL_BIN and TERNAL_RELAY_ACCESS_TOKEN\n'
 	fi
 fi
 
-	printf 'pigeons local-relay tunnel smoke passed\n'
+	printf 'pigeons tunnel banner observed; selected path is unverified\n'
 printf 'relay_url=%s\n' "$relay_url"
 printf 'endpoint=%s\n' "$endpoint"
 printf 'server_ssh_port=%s\n' "$ssh_port"
 printf 'banner=%s\n' "$(head -n 1 "$banner_file")"
 printf 'grant_callback_verified=%s\n' "$grant_callback_verified"
+if [ "$managed_relay" -eq 1 ] && [ "$grant_callback_verified" -ne 1 ]; then
+	echo 'managed relay qualification failed: relay path and access callback were not independently verified' >&2
+	exit 1
+fi

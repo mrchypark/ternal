@@ -3,6 +3,7 @@ set -eu
 
 work=${TERNAL_TRANSPORT_MATRIX_WORK:-}
 bin=${TERNAL_TRANSPORT_BIN:-dist/pigeons-linux-amd64}
+identity_cli=${TERNAL_CLI_BIN:-dist/bin/ternalctl}
 
 capability_skip() {
 	if [ -n "${TERNAL_RELAY_URL:-}" ]; then
@@ -18,6 +19,7 @@ capabilities() {
 	[ "$(uname -s)" = Linux ] || capability_skip "linux network namespaces are unavailable on this runner"
 	[ "$(id -u)" -eq 0 ] || capability_skip "linux transport driver requires root or an equivalent privileged vind workload"
 	[ -x "$bin" ] || capability_skip "pinned pigeons binary not found at $bin"
+	[ -x "$identity_cli" ] || capability_skip "matching ternalctl binary not found at $identity_cli"
 	for command in ip iptables iptables-save jq nc sed ss ssh-keygen; do
 		command -v "$command" >/dev/null 2>&1 || capability_skip "missing required Linux transport command: $command"
 	done
@@ -207,7 +209,10 @@ EOF
 	}
 
 	mkdir -p "$work/server-home" "$work/client-home"
-	HOME="$work/server-home" "$bin" roost --ssh-port "$ssh_port" \
+	server_id=$("$identity_cli" transport-identity --key-dir "$work/server-home/.ssh")
+	client_id=$("$identity_cli" transport-identity --key-dir "$work/client-home/.ssh")
+	write_state client-endpoint-id "$client_id"
+	HOME="$work/server-home" "$bin" roost --ssh-port "$ssh_port" --key-dir "$work/server-home/.ssh" --expected-id "$server_id" \
 		--relay-url "$relay_url" >"$work/pigeons-roost.log" 2>&1 &
 	server_pid=$!
 	write_state server-pid "$server_pid"
@@ -229,11 +234,12 @@ EOF
 		exit 1
 	}
 	write_state endpoint-id "$endpoint"
+	[ "$endpoint" = "$server_id" ] || { echo "server endpoint differs from provisioned identity" >&2; exit 1; }
 	if [ -n "${TERNAL_RELAY_URL:-}" ]; then
 		registration_hook=${TERNAL_TRANSPORT_REGISTER_ENDPOINT_CMD:?}
 		write_state registration-started 1
 		"$registration_hook" register server "$endpoint"
-		HOME="$work/client-home" "$bin" roost --ssh-port "$ssh_port" \
+		HOME="$work/client-home" "$bin" roost --ssh-port "$ssh_port" --key-dir "$work/client-home/.ssh" --expected-id "$client_id" \
 			--relay-url "$relay_url" >"$work/client-identity.log" 2>&1 &
 		client_identity_pid=$!
 		client_endpoint=""
@@ -252,12 +258,13 @@ EOF
 			echo "could not create persistent client endpoint identity" >&2
 			exit 1
 		}
+		[ "$client_endpoint" = "$client_id" ] || { echo "client endpoint differs from provisioned identity" >&2; exit 1; }
 		"$registration_hook" register client "$client_endpoint"
 		write_state client-endpoint-id "$client_endpoint"
 
 		kill "$server_pid" >/dev/null 2>&1 || true
 		wait "$server_pid" >/dev/null 2>&1 || true
-		HOME="$work/server-home" "$bin" roost --ssh-port "$ssh_port" \
+		HOME="$work/server-home" "$bin" roost --ssh-port "$ssh_port" --key-dir "$work/server-home/.ssh" --expected-id "$server_id" \
 		--relay-url "$relay_url" >"$work/pigeons-roost-restarted.log" 2>&1 &
 		server_pid=$!
 		write_state server-pid "$server_pid"
@@ -352,12 +359,13 @@ run_proxy() {
 	endpoint=$(read_state endpoint-id)
 	relay_url=$(read_state relay-url)
 	direct_address=$(read_state direct-address)
+	client_id=$(read_state client-endpoint-id)
 	netns=$(read_state netns)
 	out="$work/$state.proxy.out"
 	err="$work/$state.proxy.err"
 	timeout_bin=$(command -v timeout)
 
-	set -- "$bin" fly --stdio "$endpoint" --relay-url "$relay_url" --direct-address "$direct_address"
+	set -- "$bin" fly "$endpoint" --key-dir "$work/client-home/.ssh" --expected-id "$client_id" --relay-url "$relay_url" --direct-address "$direct_address"
 	if [ -n "${TERNAL_TRANSPORT_EXTRA_DIRECT_ADDRESSES:-}" ]; then
 		printf '%s\n' "$TERNAL_TRANSPORT_EXTRA_DIRECT_ADDRESSES" >"$work/extra-direct-addresses"
 		while IFS= read -r address; do

@@ -84,7 +84,7 @@ if native.index(qualification) > native.index("      - name: Upload CLI archive"
 for required in (
     'set -- "${{ matrix.platform }}" "dist/${{ matrix.archive }}"',
     'linux-*) set -- "$@" "dist/ternal-agent-${{ matrix.platform }}.tar.gz"',
-    'endpoint-id --key-dir "/probe/$bundle-keys"',
+    'transport-identity --key-dir "/probe/$bundle-keys"',
     'test "$first" = "$second"',
     'device-keygen /probe/device.key',
     'test "$(stat -c %a /probe/device.key)" = 600',

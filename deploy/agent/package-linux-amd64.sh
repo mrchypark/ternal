@@ -37,8 +37,8 @@ printf '%s\n' \
 	"Bundled pigeons: $PIGEONS_REPOSITORY $PIGEONS_VERSION ($PIGEONS_COMMIT), MIT licensed" \
 	'Upstream proposals: n0-computer/pigeons#21 (stream lifecycle) and #22 (persistent identity and endpoint addresses).' \
 	'' \
-	'Print the persisted local client endpoint ID:' \
-	'  ./pigeons endpoint-id [--key-dir <DIR>]' \
+	'Print the persisted local client endpoint ID with a matching ternalctl installation:' \
+	'  ternalctl transport-identity [--key-dir <DIR>]' \
 	'' \
 	'Run:' \
 	'  TERNAL_API_URL=https://<ternal-host> TERNAL_DEVICE_KEY_FILE=./device.key ./ternal-agent run' \

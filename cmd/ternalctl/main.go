@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -18,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mrchypark/ternal/internal/core"
+	"github.com/mrchypark/ternal/internal/transportidentity"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -51,6 +52,29 @@ func main() {
 	if len(os.Args) < 2 {
 		printUsage()
 		os.Exit(1)
+	}
+	if os.Args[1] == "transport-identity" {
+		id, err := transportIdentity(os.Args[2:])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "transport-identity: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println(id)
+		return
+	}
+	if os.Args[1] == "transport-proxy" {
+		if len(os.Args) < 3 {
+			fmt.Fprintln(os.Stderr, "usage: ternalctl transport-proxy ENDPOINT [route-args...]")
+			os.Exit(1)
+		}
+		if err := transportProxy(os.Args[2], os.Args[3:]); err != nil {
+			if exitErr, ok := err.(*exec.ExitError); ok {
+				os.Exit(exitErr.ExitCode())
+			}
+			fmt.Fprintf(os.Stderr, "transport-proxy: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if os.Args[1] == "prepare-members" {
 		if len(os.Args) != 3 {
@@ -126,6 +150,49 @@ func main() {
 	}
 }
 
+func transportIdentity(args []string) (string, error) {
+	var keyDir string
+	var err error
+	switch {
+	case len(args) == 0:
+		keyDir, err = homeSSHKeyDir()
+	case len(args) == 2 && args[0] == "--key-dir" && args[1] != "":
+		keyDir = args[1]
+	default:
+		return "", errors.New("usage: ternalctl transport-identity [--key-dir DIR]")
+	}
+	if err != nil {
+		return "", err
+	}
+	_, id, err := transportidentity.Load(keyDir)
+	return id, err
+}
+
+func transportProxy(endpoint string, routes []string) error {
+	if len(routes) == 0 {
+		return core.ErrMissingRoute
+	}
+	if err := core.ValidateProxyInvocation("transport", endpoint+":22", routes); err != nil {
+		return err
+	}
+	keyDir, err := homeSSHKeyDir()
+	if err != nil {
+		return err
+	}
+	_, id, err := transportidentity.Load(keyDir)
+	if err != nil {
+		return err
+	}
+	transport := findPigeons()
+	if transport == "" {
+		return errors.New("transport binary not found")
+	}
+	args := append([]string{"fly", endpoint, "--key-dir", keyDir, "--expected-id", id}, routes...)
+	cmd := exec.Command(transport, args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
 type devHeadersTransport struct {
 	base http.RoundTripper
 }
@@ -170,6 +237,8 @@ func printUsage() {
 	fmt.Println("  submit-key     Submit SSH public key")
 	fmt.Println("  endpoint       Show endpoint discovery")
 	fmt.Println("  proxy          SSH ProxyCommand handler")
+	fmt.Println("  transport-identity [--key-dir DIR]  Print the persistent transport endpoint ID")
+	fmt.Println("  transport-proxy ENDPOINT [route-args...]  Connect without requesting a grant")
 	fmt.Println("  known-host-key KnownHostsCommand handler")
 	fmt.Println("  prepare-members <cluster-id>")
 	fmt.Println("                 Write HA member credentials read on stdin as the")
@@ -589,7 +658,7 @@ func cmdProxy(client *http.Client, apiURL, hostRef, endpointPort string, routeAr
 		fmt.Fprintf(os.Stderr, "could not read persistent pigeons identity: %v\n", err)
 		os.Exit(1)
 	}
-	clientEndpointID, err := persistentEndpointID(pigeonsPath, keyDir)
+	_, clientEndpointID, err := transportidentity.Load(keyDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "could not read persistent pigeons identity: %v\n", err)
 		os.Exit(1)
@@ -614,7 +683,7 @@ func cmdProxy(client *http.Client, apiURL, hostRef, endpointPort string, routeAr
 		port = parts[1]
 	}
 
-	args := []string{"fly", "--stdio", endpointID, "--key-dir", keyDir}
+	args := []string{"fly", endpointID, "--key-dir", keyDir, "--expected-id", clientEndpointID}
 	args = append(args, routeArgs...)
 
 	cmd := exec.Command(pigeonsPath, args...)
@@ -666,40 +735,6 @@ func homeSSHKeyDir() (string, error) {
 		return "", fmt.Errorf("home directory is not absolute")
 	}
 	return filepath.Join(home, ".ssh"), nil
-}
-
-func persistentEndpointID(pigeonsPath, keyDir string) (string, error) {
-	// Bounded like the agent helper; stdout to a file so orphaned
-	// grandchildren cannot hold a pipe past the deadline.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	tmp, err := os.CreateTemp("", "ternal-endpoint-id-*")
-	if err != nil {
-		return "", err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	cmd := exec.CommandContext(ctx, pigeonsPath, "endpoint-id", "--key-dir", keyDir)
-	cmd.Stdout = tmp
-	runErr := cmd.Run()
-	_ = tmp.Close()
-	out, readErr := os.ReadFile(tmpName)
-	if runErr != nil {
-		return "", runErr
-	}
-	if readErr != nil {
-		return "", readErr
-	}
-	endpointID := strings.TrimSpace(string(out))
-	if len(endpointID) != 64 {
-		return "", fmt.Errorf("unexpected endpoint id")
-	}
-	for _, ch := range endpointID {
-		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
-			return "", fmt.Errorf("unexpected endpoint id")
-		}
-	}
-	return strings.ToLower(endpointID), nil
 }
 
 // keyGrantPollInterval and keyGrantWaitTimeout bound how long ProxyCommand

@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+throw 'Ternal transport Windows ACL support is not yet verified; refusing to build an incompatible package.'
 
 function Get-NativeWindowsPlatform {
     if (-not [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)) { throw 'pigeons Windows build requires Windows' }
