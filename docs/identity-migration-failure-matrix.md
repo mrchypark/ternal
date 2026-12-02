@@ -35,7 +35,7 @@ Scope: disposable local Ternal identity/CLI/agent fixtures. Direct execution in 
 | Internal `transport-proxy` signal stops direct transport child | PASS (macOS subprocess fixture) | `TestTransportProxyTermination` reproduced a surviving direct child before the context/signal fix. The tested fix maps SIGINT/SIGTERM/SIGHUP to 130/143/129 and stops the child with stdin open. This does not establish descendant cleanup, QUIC reset or the separate public `proxy` path. |
 | Internal `transport-proxy` preserves status and streams | PASS (macOS subprocess fixture) | `TestTransportProxyPreservesExitStatus` observes exit code 37 through the real main dispatch; stream forwarding and provisioned-identity success tests also pass. |
 | Public `proxy` signal stops direct transport child | PENDING | Integration review found a separate direct `exec.Command` launch in `cmdProxy`; the internal-dispatch tests above do not cover it. Shared child-lifecycle handling and focused public-route tests are being prepared. |
-| Outer `ternalctl ssh` cancellation and descendant cleanup | NOT RUN | `cmdSSH` separately launches OpenSSH with `exec.Command`. Its interactive signal/exit behavior and descendants require a distinct bounded scenario; the direct transport-child fix is not evidence for it. |
+| Outer `ternalctl ssh` cancellation and descendant cleanup | NOT RUN | `cmdSSH` separately launches OpenSSH with `exec.Command`. A bounded fixture is prepared but uncompiled: real `main` + installed OpenSSH + mock ProxyCommand/bridge, not a real transport bridge. The direct transport-child fix is not evidence for it. |
 | Native packaging/build evidence | PASS on macOS arm64 | `GOOS=darwin GOARCH=arm64`; native `ternalctl` package test passed, `ternal-agent` built natively, and Linux agent package fixture test passed for amd64/arm64. There is no separate macOS agent package script. |
 
 ## Commands run
@@ -70,6 +70,16 @@ go test -race -p 1 -timeout=60s ./cmd/ternalctl -run '^(TestTransportProxyTermin
 Do not relabel the earlier internal-only result as proof for this shared source
 or the public path. OpenSSH's actual ProxyCommand signal was not observed; only
 direct SIGHUP delivery was tested.
+
+The separate prepared descendant fixture must be compiled and run after the
+resource hold; it uses a private Unix control socket for cooperative cleanup,
+never sends a signal to a recorded descendant PID, and checks ownership before
+the parent signal. It does not yet establish reproduction, cleanup success or
+the signal OpenSSH sends to its ProxyCommand:
+
+```sh
+go test -p 1 -timeout=120s ./cmd/ternalctl -run '^TestSSHDescendantSignalCleanup$' -count=1 -v
+```
 
 The full store/web/API package run passed. The focused API suite, agent failure suite, direct bridge suite, ignored real-sshd host-key test, and new failure matrix suite passed. The final corrected serial failure-matrix run reported 5 passed, 0 failed in 74.14 seconds. Earlier isolated reruns also passed: wrong direct address in 34.38s and wrong endpoint in 4.13s. Package scripts and native builds were run separately as described above.
 

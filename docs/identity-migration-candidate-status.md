@@ -41,7 +41,8 @@ cancellation/reset and the exact current pinned source remain unqualified.
 Further large builds are on hold for shared-disk coordination; no test process
 from this trial remains running.
 
-Test containers and tracked daemons were removed. Some temporary build/evidence
-directories remain because their cleanup commands were rejected by the execution
-guard; they are not part of this candidate. No production credentials or keys
-are included in the committed evidence.
+The recent unified-run container was removed. Older stopped build/test fixtures
+and temporary artifacts are retained under the shared no-deletion hold; some
+earlier directory cleanup was also rejected by the execution guard. They are
+not part of this candidate. No production credentials or keys are included in
+the committed evidence.
