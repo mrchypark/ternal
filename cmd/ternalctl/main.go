@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -12,9 +13,11 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/mrchypark/ternal/internal/core"
@@ -68,6 +71,10 @@ func main() {
 			os.Exit(1)
 		}
 		if err := transportProxy(os.Args[2], os.Args[3:]); err != nil {
+			var signalErr proxySignalError
+			if errors.As(err, &signalErr) {
+				os.Exit(int(signalErr))
+			}
 			if exitErr, ok := err.(*exec.ExitError); ok {
 				os.Exit(exitErr.ExitCode())
 			}
@@ -168,6 +175,10 @@ func transportIdentity(args []string) (string, error) {
 	return id, err
 }
 
+type proxySignalError int
+
+func (e proxySignalError) Error() string { return fmt.Sprintf("interrupted: exit %d", e) }
+
 func transportProxy(endpoint string, routes []string) error {
 	if len(routes) == 0 {
 		return core.ErrMissingRoute
@@ -188,9 +199,36 @@ func transportProxy(endpoint string, routes []string) error {
 		return errors.New("transport binary not found")
 	}
 	args := append([]string{"fly", endpoint, "--key-dir", keyDir, "--expected-id", id}, routes...)
-	cmd := exec.Command(transport, args...)
+	return runProxyTransport(transport, args)
+}
+
+func runProxyTransport(transport string, args []string) error {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.Signal(1))
+	defer signal.Stop(signals)
+	go func() {
+		select {
+		case sig := <-signals:
+			code := 143
+			if sig == os.Interrupt {
+				code = 130
+			} else if sig == syscall.Signal(1) {
+				code = 129
+			}
+			cancel(proxySignalError(code))
+		case <-ctx.Done():
+		}
+	}()
+	cmd := exec.CommandContext(ctx, transport, args...)
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return cmd.Run()
+	err := cmd.Run()
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	return err
 }
 
 type devHeadersTransport struct {
@@ -686,13 +724,12 @@ func cmdProxy(client *http.Client, apiURL, hostRef, endpointPort string, routeAr
 	args := []string{"fly", endpointID, "--key-dir", keyDir, "--expected-id", clientEndpointID}
 	args = append(args, routeArgs...)
 
-	cmd := exec.Command(pigeonsPath, args...)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-
 	_ = port
-	if err := cmd.Run(); err != nil {
+	if err := runProxyTransport(pigeonsPath, args); err != nil {
+		var signalErr proxySignalError
+		if errors.As(err, &signalErr) {
+			os.Exit(int(signalErr))
+		}
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			os.Exit(exitErr.ExitCode())
 		}

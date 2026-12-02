@@ -30,7 +30,12 @@ Scope: disposable local Ternal identity/CLI/agent fixtures. Direct execution in 
 | Bridge server-first and forward half-close | PASS (real local TCP + bridge) | `direct_bridge_preserves_server_first_and_half_close` passes. |
 | Reverse half-close with later client bytes | PASS (new real local TCP + bridge test) | `server_half_close_does_not_discard_later_client_data` requires payload after server write-half-close to reach the local peer. |
 | Transport RESET / STOP / copy-error cleanup | NOT RUN here | These are owned by the pinned pigeons transport implementation, not Ternal's CLI adapter. No Ternal-level synthetic QUIC reset/STOP fixture exists in this slice; use the pigeons owner test report separately. |
+| Reverse RESET alone during local-writer backpressure after FIN ACK | NOT RUN | The pigeons owner reported a new static risk for `eefc24f`; the connection remains open and no peer STOP is sent. Runtime reproduction and any successor fix are pending. |
 | Child shutdown / process cleanup | PASS (unit + new tests) | Agent supervisor tests stop/reap the child; Rust tests kill/wait the temporary `sshd`; temporary directories use test cleanup. |
+| Internal `transport-proxy` signal stops direct transport child | PASS (macOS subprocess fixture) | `TestTransportProxyTermination` reproduced a surviving direct child before the context/signal fix. The tested fix maps SIGINT/SIGTERM/SIGHUP to 130/143/129 and stops the child with stdin open. This does not establish descendant cleanup, QUIC reset or the separate public `proxy` path. |
+| Internal `transport-proxy` preserves status and streams | PASS (macOS subprocess fixture) | `TestTransportProxyPreservesExitStatus` observes exit code 37 through the real main dispatch; stream forwarding and provisioned-identity success tests also pass. |
+| Public `proxy` signal stops direct transport child | PENDING | Integration review found a separate direct `exec.Command` launch in `cmdProxy`; the internal-dispatch tests above do not cover it. Shared child-lifecycle handling and focused public-route tests are being prepared. |
+| Outer `ternalctl ssh` cancellation and descendant cleanup | NOT RUN | `cmdSSH` separately launches OpenSSH with `exec.Command`. Its interactive signal/exit behavior and descendants require a distinct bounded scenario; the direct transport-child fix is not evidence for it. |
 | Native packaging/build evidence | PASS on macOS arm64 | `GOOS=darwin GOARCH=arm64`; native `ternalctl` package test passed, `ternal-agent` built natively, and Linux agent package fixture test passed for amd64/arm64. There is no separate macOS agent package script. |
 
 ## Commands run
@@ -48,6 +53,23 @@ cargo test --locked --offline --bin ternal-transport public_vector_and_wrong_exp
 ```
 
 Native/package command: `GOOS=darwin GOARCH=arm64`; built `ternalctl` and `ternal-agent`, ran `TERNALCTL_TEST_BIN=<built-ternalctl> sh deploy/cli/package-unix.test.sh`, and ran `sh deploy/agent/package-linux-amd64.test.sh`.
+
+Proxy lifecycle follow-up: an internal-dispatch-only implementation passed
+`go test -race -p 1 -timeout=60s` for signal exits 130/143/129, direct child
+termination, exit 37 and stream preservation. Its main source SHA256 was
+`55b4bafa713fdc53a958582a79f9d6419d6232ca9aca53652557dad756cb3a27`;
+the sanitized result is `/private/tmp/ternal-proxy-lifecycle-signal-race.log`.
+The subsequent shared-runner source and public `proxy` API-fixture cases have
+not been compiled or executed under the resource hold. Their required next run
+is:
+
+```sh
+go test -race -p 1 -timeout=60s ./cmd/ternalctl -run '^(TestTransportProxyTermination|TestTransportProxyPreservesExitStatus|TestTransportProxyPreservesStreams|TestTransportProxyUsesProvisionedIdentity|TestProxyUsesGrantedHomeIdentityForEndpointAndFly)$' -count=1 -v
+```
+
+Do not relabel the earlier internal-only result as proof for this shared source
+or the public path. OpenSSH's actual ProxyCommand signal was not observed; only
+direct SIGHUP delivery was tested.
 
 The full store/web/API package run passed. The focused API suite, agent failure suite, direct bridge suite, ignored real-sshd host-key test, and new failure matrix suite passed. The final corrected serial failure-matrix run reported 5 passed, 0 failed in 74.14 seconds. Earlier isolated reruns also passed: wrong direct address in 34.38s and wrong endpoint in 4.13s. Package scripts and native builds were run separately as described above.
 
@@ -106,7 +128,7 @@ retained under the shared-disk no-deletion instruction. Caller-future
 cancellation/reset and exact final-source `08a244a` requalification were not run;
 the trial is not proof for either the declared old pin or the final successor.
 
-## Caller-future cancellation boundary (pending)
+## Caller-future cancellation boundary (owner evidence)
 
 Ternal's production Fly path directly awaits `tunnel.fly_stdio(remote_addr)`;
 it does not spawn, select against, or otherwise cancel that future in-process.
@@ -115,7 +137,18 @@ nonzero exits with stdin open after peer STOP/disconnect; an exact-eefc rerun is
 still pending. Neither that exit status nor an OS kill
 proves QUIC RESET rather than normal EOF. A Ternal-level caller-cancellation
 case is therefore unreachable through the current CLI path. The pigeons owner
-must provide exact-eefc test-log evidence for dropping/cancelling the actual
-`fly_stdio` future, with the peer observing reset/error (not clean EOF) and
-bounded worker/runtime cleanup. That evidence is requested and pending; do not
-count caller-future cancellation/reset as passed.
+owns the actual future-drop/reset contract; process termination is not a
+substitute for its stream-level oracle.
+
+The owner subsequently reported exact-eefc macOS evidence:
+`cancelled_partial_copy_resets_instead_of_finishing` requires a real remote
+`ReadError::Reset` (`macos-final-test-retry.log`, line 34).
+`close_after_cancellation_drops_running_worker` checks worker drop (line 36),
+while `close_after_cancellation_requires_explicit_close_for_active_bridge`
+checks the separate explicit-close requirement for an active bridge (line 41).
+These are owner-run results, not Ternal executions. The corresponding Linux
+results were on identical-product `08a244a`, not exact `eefc24f`.
+The handoff is `caller-cancellation-evidence-eefc24f.md` under the pigeons
+owner's `outputs/transport-62e65bd-review/` directory. Exact-pin Linux and Ternal
+requalification, and the newly reported RESET-only/backpressure case, remain
+pending; do not treat this scoped evidence as whole-candidate qualification.

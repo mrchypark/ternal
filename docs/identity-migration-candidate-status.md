@@ -13,6 +13,10 @@ The former `62e65bd` pin had reported STOP/cancellation and shutdown defects;
 the successor includes fixes, but exact-pin Linux, bridge, end-to-end and
 caller-cancellation requalification remains pending. Do not merge, deploy, or
 publish this candidate until the required verification is complete.
+The pigeons owner subsequently reported an unconfirmed static risk: after FIN
+ACK, a reverse RESET alone may not be noticed while the local writer is
+backpressured and the connection remains open. A bounded regression and possible
+successor are pending; `eefc24f` remains a development pin, not final adoption.
 The native release matrix still includes Windows while its transport build
 deliberately fails closed; this snapshot is not suitable for a release run.
 
