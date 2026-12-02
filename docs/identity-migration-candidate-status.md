@@ -8,14 +8,15 @@ and checks the public endpoint ID before use. Windows and mixed-version support
 are outside the current qualification scope; Windows identity use remains
 fail-closed.
 
-The current transport pin `62e65bd0bb99fcb43dd4e506e554bfa88766dd46`
-has subsequently reported STOP/cancellation and shutdown defects. Its successor
-is being verified by the pigeons owner. Do not merge, deploy, or publish this
-candidate until that pin is replaced and the affected tests pass.
+The current transport pin is `eefc24f9d4a5c35a25f0c82314fa51bc73b19507`.
+The former `62e65bd` pin had reported STOP/cancellation and shutdown defects;
+the successor includes fixes, but exact-pin Linux, bridge, end-to-end and
+caller-cancellation requalification remains pending. Do not merge, deploy, or
+publish this candidate until the required verification is complete.
 The native release matrix still includes Windows while its transport build
 deliberately fails closed; this snapshot is not suitable for a release run.
 
-Reproducible combined Linux test and sanitized evidence:
+Historical combined Linux test and sanitized evidence:
 [`unified-relay.md`](../deploy/e2e/unified-relay.md).
 Stage-by-stage failures, commands, evidence scope and remaining gaps:
 [`identity-migration-failure-matrix.md`](identity-migration-failure-matrix.md).
@@ -32,7 +33,7 @@ A development-only dependency trial used the owner-delivered `66972b5` source
 archive, not the declared pin. On macOS it passed opened-stdin peer STOP and
 connection-close exit tests, server-first, half-close and five connection-failure
 tests. See the failure matrix for its exact input hashes. Caller-future
-cancellation/reset and the exact final successor source remain unqualified.
+cancellation/reset and the exact current pinned source remain unqualified.
 Further large builds are on hold for shared-disk coordination; no test process
 from this trial remains running.
 

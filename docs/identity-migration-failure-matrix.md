@@ -105,3 +105,17 @@ No process from this trial remains running. Its 832 MB temporary directory was
 retained under the shared-disk no-deletion instruction. Caller-future
 cancellation/reset and exact final-source `08a244a` requalification were not run;
 the trial is not proof for either the declared old pin or the final successor.
+
+## Caller-future cancellation boundary (pending)
+
+Ternal's production Fly path directly awaits `tunnel.fly_stdio(remote_addr)`;
+it does not spawn, select against, or otherwise cancel that future in-process.
+The `66972b5` development trial's `runtime_shutdown` tests observed bounded
+nonzero exits with stdin open after peer STOP/disconnect; an exact-eefc rerun is
+still pending. Neither that exit status nor an OS kill
+proves QUIC RESET rather than normal EOF. A Ternal-level caller-cancellation
+case is therefore unreachable through the current CLI path. The pigeons owner
+must provide exact-eefc test-log evidence for dropping/cancelling the actual
+`fly_stdio` future, with the peer observing reset/error (not clean EOF) and
+bounded worker/runtime cleanup. That evidence is requested and pending; do not
+count caller-future cancellation/reset as passed.
