@@ -64,7 +64,6 @@ func TestInvalidAndOrphanKeysFailClosed(t *testing.T) {
 }
 
 func TestConcurrentCreation(t *testing.T) {
-	requireUnix(t)
 	dir := filepath.Join(t.TempDir(), "keys")
 	const n = 32
 	ids := make([]string, n)
@@ -93,7 +92,6 @@ func TestConcurrentCreation(t *testing.T) {
 }
 
 func TestConcurrentProcessCreation(t *testing.T) {
-	requireUnix(t)
 	if dir := os.Getenv("TERNAL_IDENTITY_TEST_DIR"); dir != "" {
 		_, id, err := Load(dir)
 		if err != nil {
@@ -172,15 +170,6 @@ func TestPrivateKeyPermissions(t *testing.T) {
 	}
 	if _, id, err := Load(dir); err != nil || id != testID {
 		t.Fatalf("secure key rejected: %s %v", id, err)
-	}
-}
-
-func TestWindowsFailsClosed(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows-only guard")
-	}
-	if _, _, err := Load(t.TempDir()); err == nil {
-		t.Fatal("unverified Windows ACL accepted")
 	}
 }
 

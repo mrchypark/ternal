@@ -1,11 +1,66 @@
 package transportidentity
 
 import (
+	"bytes"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"golang.org/x/sys/windows"
 )
+
+func TestWindowsLoadRecoveryAndInvalidKeys(t *testing.T) {
+	dir := t.TempDir()
+	private := filepath.Join(dir, "pigeons_ed25519")
+	public := private + ".pub"
+	if err := writeKey(private, bytes.Repeat([]byte{42}, 32), false); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"", "bad", testPublic} {
+		if value != "" {
+			if err := os.WriteFile(public, []byte(value), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		seed, id, err := Load(dir)
+		if err != nil || id != testID || !bytes.Equal(seed, bytes.Repeat([]byte{42}, 32)) {
+			t.Fatalf("Load: id=%s err=%v", id, err)
+		}
+		got, err := os.ReadFile(public)
+		if err != nil || string(got) != testPublic {
+			t.Fatalf("public=%q err=%v", got, err)
+		}
+	}
+	if err := os.Remove(private); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Load(dir); err == nil {
+		t.Fatal("accepted orphan public key")
+	}
+	if err := os.Remove(public); err != nil {
+		t.Fatal(err)
+	}
+	f, err := createKeyTemp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("bad"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(f.Name(), private); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Load(dir); err == nil {
+		t.Fatal("accepted invalid private key")
+	}
+	got, err := os.ReadFile(private)
+	if err != nil || string(got) != "bad" {
+		t.Fatalf("invalid private key changed: %v", err)
+	}
+}
 
 func TestWindowsPrivateTempACL(t *testing.T) {
 	f, err := createKeyTemp(t.TempDir())

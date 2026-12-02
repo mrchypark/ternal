@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
@@ -21,9 +20,6 @@ var encoding = base32.NewEncoding("ybndrfg8ejkmcpqxot1uwisza345h769").WithPaddin
 // Load returns the persistent seed and endpoint ID, creating them only when
 // neither key file exists. A malformed private key is never replaced.
 func Load(dir string) ([]byte, string, error) {
-	if runtime.GOOS == "windows" {
-		return nil, "", errors.New("Windows private key ACL verification is not implemented")
-	}
 	privatePath := filepath.Join(dir, "pigeons_ed25519")
 	publicPath := privatePath + ".pub"
 	seed, err := readKey(privatePath, true)
