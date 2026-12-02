@@ -68,7 +68,8 @@ func createKeyTemp(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + sid.String() + ")")
+	// A token's default owner can be Administrators even when its user is not.
+	sd, err := windows.SecurityDescriptorFromString("O:" + sid.String() + "D:P(A;;FA;;;" + sid.String() + ")")
 	if err != nil {
 		return nil, err
 	}

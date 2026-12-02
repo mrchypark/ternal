@@ -13,6 +13,18 @@ func TestWindowsPrivateTempACL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
+	sid, err := currentUserSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.GetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil || !owner.Equals(sid) {
+		t.Fatalf("created key owner differs from token user: %v", err)
+	}
 	if err := checkPrivateFile(f); err != nil {
 		t.Fatalf("created key ACL: %v", err)
 	}
