@@ -66,7 +66,7 @@ func finish(publicPath string, seed []byte) ([]byte, string, error) {
 			return nil, "", fmt.Errorf("read public key: %w", err)
 		}
 		if err := writeKey(publicPath, public, true); err != nil {
-			// Another process may have repaired the public key concurrently.
+			// A competing repair may already have installed the same public key.
 			stored, readErr := readKey(publicPath, false)
 			if readErr != nil || !bytes.Equal(stored, public) {
 				return nil, "", fmt.Errorf("repair public key: %w", err)
@@ -79,7 +79,7 @@ func finish(publicPath string, seed []byte) ([]byte, string, error) {
 var errInvalidKey = errors.New("invalid key")
 
 func readKey(path string, private bool) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := openKey(path)
 	if err != nil {
 		return nil, err
 	}

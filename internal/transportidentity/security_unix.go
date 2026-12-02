@@ -21,3 +21,7 @@ func checkPrivateFile(f *os.File) error {
 func createKeyTemp(dir string) (*os.File, error) {
 	return os.CreateTemp(dir, ".pigeons-key-*")
 }
+
+func openKey(path string) (*os.File, error) {
+	return os.Open(path)
+}
