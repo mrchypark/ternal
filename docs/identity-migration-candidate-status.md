@@ -29,6 +29,11 @@ The combined test uses loopback development authentication, not production OIDC.
 Relay outage/recovery and transport STOP/cancellation are not qualified by the
 current test record. Kiri responds through its explicit context, but has no
 Chaos Mesh controller or NetworkChaos CRD, so no outage experiment was run.
+On 2026-12-03 KST the user approved installing the privileged Chaos Mesh daemon
+with the Kiri runtime socket and targeting only a new test namespace. This is
+not installation or execution evidence: the Ternal slot and runtime checks are
+still required. Existing workloads/data and production promotion remain out of
+scope.
 Runtime shutdown with stdin open has a separate Ternal
 regression test. Existing test evidence must not be relabeled as proof for a
 different source revision or binary.
