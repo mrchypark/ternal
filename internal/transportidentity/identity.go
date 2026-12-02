@@ -66,7 +66,11 @@ func finish(publicPath string, seed []byte) ([]byte, string, error) {
 			return nil, "", fmt.Errorf("read public key: %w", err)
 		}
 		if err := writeKey(publicPath, public, true); err != nil {
-			return nil, "", fmt.Errorf("repair public key: %w", err)
+			// Another process may have repaired the public key concurrently.
+			stored, readErr := readKey(publicPath, false)
+			if readErr != nil || !bytes.Equal(stored, public) {
+				return nil, "", fmt.Errorf("repair public key: %w", err)
+			}
 		}
 	}
 	return seed, hex.EncodeToString(public), nil
