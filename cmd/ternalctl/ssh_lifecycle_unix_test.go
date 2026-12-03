@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -215,9 +216,12 @@ func TestSSHDescendantSignalCleanup(t *testing.T) {
 			}
 			select {
 			case <-done:
-				t.Logf("wrapper exit after %s: %v", sig, waitErr)
-			case <-time.After(5 * time.Second):
-				t.Error("wrapper did not exit after signal")
+				var exitErr *exec.ExitError
+				if !errors.As(waitErr, &exitErr) || exitErr.ExitCode() != 128+int(sig) {
+					t.Errorf("wrapper exit after %s: %v", sig, waitErr)
+				}
+			case <-time.After(8 * time.Second):
+				t.Error("wrapper wait did not complete after signal")
 			}
 		})
 	}

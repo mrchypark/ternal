@@ -25,13 +25,20 @@ func TestTransportProxyTermination(t *testing.T) {
 		main()
 		os.Exit(0)
 	}
-	for _, mode := range []string{"transport-proxy", "proxy"} {
+	for _, mode := range []string{"transport-proxy", "proxy", "ignore-term"} {
 		for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP} {
+			if mode == "ignore-term" && sig != syscall.SIGTERM {
+				continue
+			}
 			t.Run(mode+"/"+sig.String(), func(t *testing.T) {
 				dir := t.TempDir()
 				pidFile := filepath.Join(dir, "pid")
 				bin := filepath.Join(dir, "transport")
-				if err := os.WriteFile(bin, []byte("#!/bin/sh\necho $$ > \"$TERNAL_CHILD_PID\"\nexec cat >/dev/null\n"), 0700); err != nil {
+				script := "#!/bin/sh\necho $$ > \"$TERNAL_CHILD_PID\"\nexec cat >/dev/null\n"
+				if mode == "ignore-term" {
+					script = "#!/bin/sh\ntrap '' TERM\necho $$ > \"$TERNAL_CHILD_PID\"\nexec cat >/dev/null\n"
+				}
+				if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
 					t.Fatal(err)
 				}
 				cmd := exec.Command(os.Args[0], "-test.run=^TestTransportProxyTermination$")
@@ -99,13 +106,17 @@ func TestTransportProxyTermination(t *testing.T) {
 				if pid == 0 {
 					t.Fatal("transport did not start")
 				}
+				started := time.Now()
 				if err := cmd.Process.Signal(sig); err != nil {
 					t.Fatal(err)
 				}
 				select {
 				case <-done:
-				case <-time.After(5 * time.Second):
+				case <-time.After(9 * time.Second):
 					t.Fatal("proxy did not exit")
+				}
+				if mode == "ignore-term" && time.Since(started) < 5*time.Second {
+					t.Fatal("TERM-ignoring child exited before the fallback deadline")
 				}
 				var exitErr *exec.ExitError
 				if !errors.As(waitErr, &exitErr) || exitErr.ExitCode() != 128+int(sig) {

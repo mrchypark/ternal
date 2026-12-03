@@ -222,6 +222,8 @@ func runProxyTransport(transport string, args []string) error {
 		}
 	}()
 	cmd := exec.CommandContext(ctx, transport, args...)
+	// Let OpenSSH clean up its ProxyCommand before the kill fallback.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	err := cmd.Run()
@@ -528,11 +530,11 @@ func cmdSSH(client *http.Client, apiURL, hostName string) {
 		args[i] = rewriteCTLPath(arg, executable)
 	}
 
-	cmd := exec.Command(program, args...)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
+	if err := runProxyTransport(program, args); err != nil {
+		var signalErr proxySignalError
+		if errors.As(err, &signalErr) {
+			os.Exit(int(signalErr))
+		}
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			os.Exit(exitErr.ExitCode())
 		}
