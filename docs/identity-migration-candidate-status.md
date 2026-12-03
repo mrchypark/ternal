@@ -16,15 +16,29 @@ resource guard later observed another Cargo/rustc process, so exclusive-phase
 qualification is not claimed. Exact-pin bridge/end-to-end and complete
 caller-cancellation requalification remain pending. Do not merge, deploy, or
 publish this candidate until required verification is complete.
-The pigeons owner confirms there is still no R1 resolution or validated
-successor: baseline, modified-runtime, and held-output/normal-FIN runtime cases
-were not run. A 138-line tests-only diff is preserved separately; its prior
-compile-only no-run does not count as runtime testing. The product patch remains
-unapplied and uncompiled. No retry or bypass is permitted. The reverse
-RESET-after-FIN-ACK/backpressure risk remains unresolved, so public `eefc24f` (tree
-`4c3189c6fb05fa636bb109786811da53b5695901`) remains review-only and is not
-final-adoptable. Final bridge/E2E/Chaos runtime qualification remains pending;
-no merge, deployment or release occurred.
+The pigeons owner reports a fresh R1 static candidate, local-only, clean and
+unpushed:
+commit `323645544ea0c050fbbfd5980652f0631ab43b9a`, tree
+`73ead3b26573e92a4bc0425d76dd4324d16e3166`, branch
+`steward/r1-observer-static-20261203`. Its only product change is in
+`src/tunnel.rs`; the source archive SHA256 is
+`7d286bbed05b66385314d243d1378e75ac20e26768416428f118f24f5714a621` and
+Cargo.lock SHA256 remains
+`df06d4cad52e2c65bc695a6cdb7f5add3913cd29930d47287dcdf14466fc8b29`.
+The reported change observes typed `received_reset` while output is pending,
+preserving the existing pinned write/flush, connection-close, and FIN residual
+drain behavior; the public API and identity/address/auth contracts are
+unchanged.
+The owner reports formatting, diff check, Rust 1.98 locked/offline library
+check and independent read-only review passed, but these are not runtime
+evidence. Baseline, after-fix, held-output/normal-FIN, prior test-only and new
+unit/integration/full-suite/Clippy/Linux/bridge/E2E/Chaos cases remain
+unrun on this candidate; prior `eefc24f` results do not transfer. The separate
+138-line tests-only diff and the earlier unapplied product patch are distinct
+artifacts. Ternal remains pinned to public `eefc24f` (tree
+`4c3189c6fb05fa636bb109786811da53b5695901`) for review only; do not substitute
+the old `152622...` codeload hash for the new archive hash or treat the R1
+candidate as final. No merge, push, deployment or release occurred.
 The native release matrix still includes Windows while its transport build
 deliberately fails closed; this snapshot is not suitable for a release run.
 
