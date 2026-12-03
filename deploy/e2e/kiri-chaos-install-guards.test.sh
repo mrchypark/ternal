@@ -26,7 +26,13 @@ kubectl() {
                 printf '%s\n' pods configmaps serviceaccounts customthings.example.com
                 return 0
             elif [ "$1" = get ]; then
-                [ "$2" = crd ] && [ "$3" = networkchaos.chaos-mesh.org ] && [ "$4" = -o ] && [ "$5" = json ] || return 99
+                if [ "$2" = crd ]; then
+                    [ "$3" = networkchaos.chaos-mesh.org ] && [ "$4" = -o ] && [ "$5" = json ] || return 99
+                elif [ "$2" = rolebinding ]; then
+                    [ "$3" = owned-target-binding ] && [ "$4" = -n ] && [ "$5" = "$namespace" ] && [ "$6" = -o ] && [ "$7" = json ] || return 99
+                else
+                    return 99
+                fi
                 printf '{"metadata":{"name":"networkchaos.chaos-mesh.org","uid":"%s","labels":{"ternal.dev/run-id":"%s"}}}\n' "$MOCK_CURRENT_UID" "$run_id"
                 return 0
             fi
@@ -48,7 +54,10 @@ kubectl() {
             return 0
             ;;
         delete)
-            [ "$2" = --raw=/apis/apiextensions.k8s.io/v1/customresourcedefinitions/networkchaos.chaos-mesh.org ] || return 99
+            case "$2" in
+                --raw=/apis/apiextensions.k8s.io/v1/customresourcedefinitions/networkchaos.chaos-mesh.org|--raw=/apis/rbac.authorization.k8s.io/v1/namespaces/ternal-kiri-chaos-20261203/rolebindings/owned-target-binding) ;;
+                *) return 99 ;;
+            esac
             [ "$3" = -f ] || return 99
             delete_body_uid=$(jq -er '.preconditions.uid' "$4") || return 99
             jq -e --arg uid "$expected_uid" \
@@ -103,6 +112,14 @@ delete_owned_object_uid kiri crd networkchaos.chaos-mesh.org "$expected_uid" \
     /apis/apiextensions.k8s.io/v1/customresourcedefinitions/networkchaos.chaos-mesh.org "$run_id" >/dev/null
 [ "$delete_seen" -eq 1 ] && [ "$delete_body_uid" = "$expected_uid" ] || {
     echo 'matching-UID valid neighbor did not issue guarded DELETE' >&2; exit 1;
+}
+
+delete_seen=0
+delete_owned_object_uid kiri rolebinding owned-target-binding "$expected_uid" \
+    /apis/rbac.authorization.k8s.io/v1/namespaces/ternal-kiri-chaos-20261203/rolebindings/owned-target-binding \
+    "$run_id" ternal-kiri-chaos-20261203 >/dev/null
+[ "$delete_seen" -eq 1 ] && [ "$delete_body_uid" = "$expected_uid" ] || {
+    echo 'namespaced UID-guarded delete did not use the requested namespace' >&2; exit 1;
 }
 
 echo 'dynamic namespace inventory and atomic UID-delete cases passed'

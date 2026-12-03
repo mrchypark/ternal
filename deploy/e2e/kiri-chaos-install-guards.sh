@@ -40,10 +40,18 @@ delete_owned_object_uid() {
     expected_uid=$4
     api_path=$5
     run_id=$6
-    current=$(kubectl --context "$context" --request-timeout=15s get "$resource" "$name" -o json) || {
+    namespace=${7:-}
+    if [ -n "$namespace" ]; then
+        current=$(kubectl --context "$context" --request-timeout=15s get "$resource" "$name" -n "$namespace" -o json) || {
+            echo "UID delete blocked: current object unreadable: $resource/$name" >&2
+            return 2
+        }
+    else
+        current=$(kubectl --context "$context" --request-timeout=15s get "$resource" "$name" -o json) || {
         echo "UID delete blocked: current object unreadable: $resource/$name" >&2
         return 2
-    }
+        }
+    fi
     printf '%s\n' "$current" | jq -e --arg uid "$expected_uid" --arg run "$run_id" '
         .metadata.uid == $uid and .metadata.labels["ternal.dev/run-id"] == $run
     ' >/dev/null || {
