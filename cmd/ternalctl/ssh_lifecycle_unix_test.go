@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -33,8 +35,29 @@ func TestSSHDescendantSignalCleanup(t *testing.T) {
 		if err != nil {
 			os.Exit(2)
 		}
-		_, _ = fmt.Fprintf(conn, "%d %d\n", os.Getpid(), os.Getppid())
-		_, _ = bufio.NewReader(conn).ReadByte()
+		ignoredHUP, ignoredINT, ignoredTERM := signal.Ignored(syscall.SIGHUP), signal.Ignored(syscall.SIGINT), signal.Ignored(syscall.SIGTERM)
+		signals := make(chan os.Signal, 1)
+		// Notify changes dispositions; observed signals are not evidence of default behavior.
+		signal.Notify(signals, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
+		defer signal.Stop(signals)
+		_, _ = fmt.Fprintf(conn, "%d %d %t %t %t\n", os.Getpid(), os.Getppid(), ignoredHUP, ignoredINT, ignoredTERM)
+		input := make(chan error, 1)
+		go func() { _, err := io.Copy(io.Discard, os.Stdin); input <- err }()
+		control := make(chan struct{}, 1)
+		go func() { _, _ = bufio.NewReader(conn).ReadString('\n'); control <- struct{}{} }()
+		reason := "cleanup"
+		select {
+		case err := <-input:
+			if err == nil {
+				reason = "stdin-eof"
+			} else {
+				reason = "stdin-error"
+			}
+		case sig := <-signals:
+			reason = "signal:" + sig.String()
+		case <-control:
+		}
+		_, _ = fmt.Fprintf(conn, "%s\n", reason)
 		_ = conn.Close()
 		os.Exit(0)
 	}
@@ -104,10 +127,15 @@ func TestSSHDescendantSignalCleanup(t *testing.T) {
 			var waitErr error
 			go func() { waitErr = cmd.Wait(); close(done) }()
 			var conn net.Conn
+			var reader *bufio.Reader
 			identities := map[int]string{}
 			defer func() {
 				if conn != nil {
-					_, _ = conn.Write([]byte{1})
+					_, _ = conn.Write([]byte("stop\n"))
+					_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+					if reader != nil {
+						_, _ = reader.ReadString('\n')
+					}
 					_ = conn.Close()
 				}
 				select {
@@ -148,14 +176,17 @@ func TestSSHDescendantSignalCleanup(t *testing.T) {
 				t.Fatalf("bridge did not start: %v", err)
 			}
 			_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-			line, err := bufio.NewReader(conn).ReadString('\n')
+			reader = bufio.NewReader(conn)
+			line, err := reader.ReadString('\n')
 			if err != nil {
 				t.Fatal(err)
 			}
 			var bridge, parent int
-			if _, err := fmt.Sscanf(line, "%d %d", &bridge, &parent); err != nil {
+			var ignoredHUP, ignoredINT, ignoredTERM bool
+			if _, err := fmt.Sscanf(line, "%d %d %t %t %t", &bridge, &parent, &ignoredHUP, &ignoredINT, &ignoredTERM); err != nil {
 				t.Fatal(err)
 			}
+			t.Logf("bridge initial ignored signals: HUP=%t INT=%t TERM=%t", ignoredHUP, ignoredINT, ignoredTERM)
 			// Establish the process chain before sending a signal; never signal a recorded PID.
 			chain := []int{bridge, parent}
 			for p := parent; p != cmd.Process.Pid && p > 1 && len(chain) < 8; {
@@ -194,14 +225,15 @@ func TestSSHDescendantSignalCleanup(t *testing.T) {
 				t.Fatal(err)
 			}
 			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-			var b [1]byte
-			_, err = conn.Read(b[:])
-			if err == nil {
-				t.Fatal("unexpected bridge control data")
+			reason, err := reader.ReadString('\n')
+			if err != nil {
+				t.Errorf("bridge exit reason unavailable before cleanup: %v", err)
 			}
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
-				t.Error("bridge survived wrapper signal before cooperative cleanup")
+			reason = strings.TrimSpace(reason)
+			if reason != "stdin-eof" && !strings.HasPrefix(reason, "signal:") {
+				t.Errorf("bridge did not exit causally before cleanup: %q", reason)
 			}
+			t.Logf("bridge observed exit reason: %s", reason)
 			sshAlive := true
 			for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
 				out, err := exec.Command("ps", "-o", "comm=", "-p", strconv.Itoa(sshPID)).Output()
