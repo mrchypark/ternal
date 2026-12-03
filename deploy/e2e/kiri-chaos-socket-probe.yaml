@@ -19,8 +19,8 @@ spec:
       type: RuntimeDefault
   containers:
     - name: stat
-      image: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
-      imagePullPolicy: Never
+      image: docker.io/library/busybox@sha256:bd44eb136a95dcc8dc58995e43abc40a413f2e8e3d4a2aae6bccbe94686acb05
+      imagePullPolicy: IfNotPresent
       command: ["/bin/sh", "-c", "test -S /socket/containerd.sock"]
       securityContext:
         allowPrivilegeEscalation: false

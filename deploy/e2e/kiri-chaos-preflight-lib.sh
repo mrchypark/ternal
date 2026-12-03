@@ -14,6 +14,14 @@ ensure_absent() {
     [ -z "$object" ] || { echo "cluster-scoped collision: $2/$3" >&2; return 1; }
 }
 
+ensure_absent_in_namespace() {
+    object=$(kubectl --context "$1" -n "$2" get "$3" "$4" --ignore-not-found -o json) || {
+        echo "cannot verify $3/$4 absence in namespace $2" >&2
+        return 2
+    }
+    [ -z "$object" ] || { echo "namespaced collision: $2/$3/$4" >&2; return 1; }
+}
+
 ensure_no_rbac_prefix() {
     rbac_json=$(kubectl --context "$1" get clusterroles,clusterrolebindings -o json) || {
         echo 'cannot verify cluster RBAC name inventory' >&2
