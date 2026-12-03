@@ -3,6 +3,8 @@ package web
 import (
 	"bytes"
 	"embed"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	ui "github.com/mrchypark/elysdui/ui/gohtmx"
 	"github.com/mrchypark/ternal/internal/auth"
 	"github.com/mrchypark/ternal/internal/core"
@@ -196,9 +199,24 @@ func accessTables(grants []store.AccessGrant, requests []store.AccessRequest) []
 	return []tableData{issued, decisions}
 }
 func auditTable(items []store.AuditEvent) tableData {
-	table := newTable("audit-table", "Audit events", "No audit events recorded.", "Time", "Actor", "Action", "Target")
+	table := newTable("audit-table", "Audit events", "No audit events recorded.", "Time", "Actor", "Action", "Target", "Relay grant ID", "Endpoint ID", "Expires at (Unix)", "Event at (Unix)")
 	for _, item := range items {
-		table.Rows = append(table.Rows, row{[]string{formatTime(item.CreatedAt), item.UserID, item.Action, item.Resource + " / " + item.ResourceID}})
+		grant, endpoint, expiry := "", "", ""
+		if item.Action == "relay.grant.created" || item.Action == "relay.grant.renewed" {
+			var fields struct {
+				GrantID    string `json:"grant_id"`
+				EndpointID string `json:"endpoint_id"`
+				ExpiresAt  int64  `json:"expires_at"`
+			}
+			if json.Unmarshal(item.After, &fields) == nil {
+				id, idErr := uuid.Parse(fields.GrantID)
+				_, endpointErr := hex.DecodeString(fields.EndpointID)
+				if idErr == nil && id.String() == fields.GrantID && endpointErr == nil && len(fields.EndpointID) == 64 && strings.ToLower(fields.EndpointID) == fields.EndpointID && fields.ExpiresAt > 0 {
+					grant, endpoint, expiry = fields.GrantID, fields.EndpointID, strconv.FormatInt(fields.ExpiresAt, 10)
+				}
+			}
+		}
+		table.Rows = append(table.Rows, row{[]string{formatTime(item.CreatedAt), item.UserID, item.Action, item.Resource + " / " + item.ResourceID, grant, endpoint, expiry, strconv.FormatInt(item.CreatedAt, 10)}})
 	}
 	return table
 }

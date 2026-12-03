@@ -1740,7 +1740,7 @@ func (s *Store) CreateRelayAccessGrant(ctx context.Context, hostID, clientEndpoi
 	id := newID()
 	auditID := newID()
 	now := nowUnix()
-	after, _ := json.Marshal(map[string]any{"grant_id": id, "expires_at": now + ttlSeconds})
+	after, _ := json.Marshal(map[string]any{"grant_id": id, "endpoint_id": clientEndpointID, "expires_at": now + ttlSeconds})
 	response, err := s.db.ExecTransactionResult(ctx,
 		rhiza.SQLStatement{SQL: `INSERT INTO relay_access_grants (id, host_id, client_endpoint_id, expires_at, created_at) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM hosts h JOIN devices d ON d.host_id = h.id WHERE h.id = ? AND h.status != 'revoked' AND d.state != 'revoked')`, Args: []any{id, hostID, clientEndpointID, now + ttlSeconds, now, hostID}},
 		rhiza.SQLStatement{SQL: `INSERT INTO audit_events (id, action, resource, resource_id, user_id, before_json, after_json, created_at) SELECT ?, 'relay.grant.created', 'host', ?, ?, NULL, ?, ? WHERE EXISTS (SELECT 1 FROM relay_access_grants WHERE id = ?)`, Args: []any{auditID, hostID, userID, string(after), now, id}},
@@ -1763,7 +1763,7 @@ func (s *Store) RenewRelayAccessGrant(ctx context.Context, hostID, endpointID, a
 	id := newID()
 	auditID := newID()
 	now := nowUnix()
-	after, _ := json.Marshal(map[string]any{"grant_id": id, "expires_at": now + ttlSeconds})
+	after, _ := json.Marshal(map[string]any{"grant_id": id, "endpoint_id": endpointID, "expires_at": now + ttlSeconds})
 	response, err := s.db.ExecTransactionResult(ctx,
 		rhiza.SQLStatement{SQL: `DELETE FROM relay_access_grants WHERE host_id = ? AND client_endpoint_id = ? AND EXISTS (SELECT 1 FROM hosts h JOIN devices d ON d.host_id = h.id WHERE h.id = ? AND h.status != 'revoked' AND d.state != 'revoked')`, Args: []any{hostID, endpointID, hostID}},
 		rhiza.SQLStatement{SQL: `INSERT INTO relay_access_grants (id, host_id, client_endpoint_id, expires_at, created_at) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM hosts h JOIN devices d ON d.host_id = h.id WHERE h.id = ? AND h.status != 'revoked' AND d.state != 'revoked')`, Args: []any{id, hostID, endpointID, now + ttlSeconds, now, hostID}},

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -294,6 +295,7 @@ func TestCreateRelayAccessGrantWritesGrantAndAuditAtomically(t *testing.T) {
 	if !hasAuditEvent(events, "relay.grant.created", hostID, "user-1") {
 		t.Fatalf("events = %#v", events)
 	}
+	assertRelayGrantAudit(t, s, grant, "relay.grant.created")
 }
 
 func TestRenewRelayAccessGrantReplacesPriorEndpointGrant(t *testing.T) {
@@ -320,6 +322,66 @@ func TestRenewRelayAccessGrantReplacesPriorEndpointGrant(t *testing.T) {
 	}
 	if count != 1 || first.ID == second.ID || second.ExpiresAt-second.CreatedAt != 300 {
 		t.Fatalf("first=%#v second=%#v count=%d", first, second, count)
+	}
+	assertRelayGrantAudit(t, s, second, "relay.grant.renewed")
+}
+
+func assertRelayGrantAudit(t *testing.T, s *Store, grant *RelayAccessGrant, action string) {
+	t.Helper()
+	var host, endpoint string
+	var expiry int64
+	if err := s.db.QueryRowContext(t.Context(), `SELECT host_id, client_endpoint_id, expires_at FROM relay_access_grants WHERE id = ?`, grant.ID).Scan(&host, &endpoint, &expiry); err != nil {
+		t.Fatal(err)
+	}
+	if host != grant.HostID || endpoint != grant.ClientEndpointID || expiry != grant.ExpiresAt {
+		t.Fatal("stored relay grant differs from returned record")
+	}
+	events, err := s.ListAuditEvents(t.Context(), 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		var after struct {
+			GrantID    string `json:"grant_id"`
+			EndpointID string `json:"endpoint_id"`
+			ExpiresAt  int64  `json:"expires_at"`
+		}
+		if event.Action == action && event.ResourceID == host && json.Unmarshal(event.After, &after) == nil && after.GrantID == grant.ID && after.EndpointID == endpoint && after.ExpiresAt == expiry {
+			return
+		}
+	}
+	t.Fatal("matching relay grant audit event missing")
+}
+
+func TestRelayGrantAuditFailureRollsBackCreateAndRenew(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	host := createActiveTestHost(t, s)
+	endpoint := strings.Repeat("d", 64)
+	first, err := s.RenewRelayAccessGrant(ctx, host, endpoint, "device:TEST", 300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE TRIGGER reject_relay_audit BEFORE INSERT ON audit_events WHEN NEW.action IN ('relay.grant.created', 'relay.grant.renewed') BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateRelayAccessGrant(ctx, host, strings.Repeat("e", 64), "user", 300); err == nil {
+		t.Fatal("create succeeded without audit")
+	}
+	if _, err := s.RenewRelayAccessGrant(ctx, host, endpoint, "device:TEST", 300); err == nil {
+		t.Fatal("renew succeeded without audit")
+	}
+	var id string
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM relay_access_grants WHERE host_id = ? AND client_endpoint_id = ?`, host, endpoint).Scan(&id); err != nil || id != first.ID {
+		t.Fatalf("previous grant not preserved: %q %v", id, err)
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM relay_access_grants WHERE host_id = ?`, host).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("unexpected grants: %d %v", count, err)
 	}
 }
 
