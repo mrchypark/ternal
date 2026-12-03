@@ -29,13 +29,15 @@ Scope: disposable local Ternal identity/CLI/agent fixtures. Direct execution in 
 | Wrong SSH user key cannot run command | PASS (new real local OpenSSH + bridge test) | `denied_ssh_identity_never_runs_remote_command` denies authentication and verifies the marker command did not run. |
 | Bridge server-first and forward half-close | PASS (real local TCP + bridge) | `direct_bridge_preserves_server_first_and_half_close` passes. |
 | Reverse half-close with later client bytes | PASS (new real local TCP + bridge test) | `server_half_close_does_not_discard_later_client_data` requires payload after server write-half-close to reach the local peer. |
-| Transport RESET / STOP / copy-error cleanup | NOT RUN here | These are owned by the pinned pigeons transport implementation, not Ternal's CLI adapter. No Ternal-level synthetic QUIC reset/STOP fixture exists in this slice; use the pigeons owner test report separately. |
-| Reverse RESET alone during local-writer backpressure after FIN ACK | NOT RUN | The pigeons owner reported a new static risk for `eefc24f`; the connection remains open and no peer STOP is sent. Runtime reproduction and any successor fix are pending. |
+| Transport RESET / STOP / copy-error cleanup | Owner-reported exact-pin suite PASS; not rerun here | Owner-reported exact `eefc24f9d4a5c35a25f0c82314fa51bc73b19507` macOS suite includes 48 library, 9 CLI, 11 integration and 2 stdio tests plus strict Clippy. Exact Linux owner run reported 68 pass / 2 ignored and strict Clippy exit 0, but a resource guard later saw another Cargo/rustc process, so exclusive-phase qualification is not claimed. On macOS, `cancelled_partial_copy_resets_instead_of_finishing` requires remote `ReadError::Reset`; worker-drop and active-bridge explicit-close are separate tests. Owner evidence only; no Ternal-level QUIC fixture. |
+| Reverse RESET alone during local-writer backpressure after FIN ACK | BLOCKED / NOT REPRODUCED | Owner's R1 runtime regression was automatically blocked before execution; no product patch was applied. Do not bypass or retry. `eefc24f` is not final-adoptable; exact source archive SHA256 `152622b0cd52d92007e732d6aee5dd0b462930c7127cbfd1f50996124fd298a6`, Cargo.lock SHA256 `df06d4cad52e2c65bc695a6cdb7f5add3913cd29930d47287dcdf14466fc8b29`. |
 | Child shutdown / process cleanup | PASS (unit + new tests) | Agent supervisor tests stop/reap the child; Rust tests kill/wait the temporary `sshd`; temporary directories use test cleanup. |
 | Internal `transport-proxy` signal stops direct transport child | PASS (macOS subprocess fixture) | `TestTransportProxyTermination` reproduced a surviving direct child before the context/signal fix. The tested fix maps SIGINT/SIGTERM/SIGHUP to 130/143/129 and stops the child with stdin open. This does not establish descendant cleanup, QUIC reset or the separate public `proxy` path. |
 | Internal `transport-proxy` preserves status and streams | PASS (macOS subprocess fixture) | `TestTransportProxyPreservesExitStatus` observes exit code 37 through the real main dispatch; stream forwarding and provisioned-identity success tests also pass. |
-| Public `proxy` signal stops direct transport child | PENDING | Integration review found a separate direct `exec.Command` launch in `cmdProxy`; the internal-dispatch tests above do not cover it. Shared child-lifecycle handling and focused public-route tests are being prepared. |
-| Outer `ternalctl ssh` cancellation and descendant cleanup | NOT RUN | `cmdSSH` separately launches OpenSSH with `exec.Command`. A bounded fixture is prepared but uncompiled: real `main` + installed OpenSSH + mock ProxyCommand/bridge, not a real transport bridge. The direct transport-child fix is not evidence for it. |
+| Public `proxy` signal stops direct transport child | PASS (focused Go fixture; bounded scope) | The exact-source shared-runner/public-route subset is included in the Go lifecycle evidence below. It is not actual transport bridge or relay coverage. |
+| Outer `ternalctl ssh` signal and mock-descendant cleanup | PASS (matched installed-OpenSSH/mock-ProxyCommand fixture) | Old raw `cmdSSH` baseline failed the specific pre-cleanup oracle for all 3 signals; exact current source observed stdin EOF before cleanup for all 3 and owned mock descendants were gone. It does not establish Ternal's actual inner ProxyCommand/native Rust bridge, relay, PTY behavior, or forced-kill cleanup of every descendant. |
+| Earlier full outer-SSH B run | INTERRUPTED / UNVERIFIED | Interrupted with exit 143 after TERM/INT assertions; the HUP case was incomplete. Do not count it as a whole-test pass or failure. The bounded A and matched fixture controls below are separate evidence. |
+| Direct child TERM-ignore forced fallback | PASS (direct child only) | `TestTransportProxyTermination` fixture reached the 5s forced fallback and passed (package 11.717s; fallback observed at 5.47s). This is not a `cmdSSH` descendant-fallback test and does not establish cleanup of all ProxyCommand/bridge descendants. |
 | Native packaging/build evidence | PASS on macOS arm64 | `GOOS=darwin GOARCH=arm64`; native `ternalctl` package test passed, `ternal-agent` built natively, and Linux agent package fixture test passed for amd64/arm64. There is no separate macOS agent package script. |
 
 ## Commands run
@@ -54,32 +56,80 @@ cargo test --locked --offline --bin ternal-transport public_vector_and_wrong_exp
 
 Native/package command: `GOOS=darwin GOARCH=arm64`; built `ternalctl` and `ternal-agent`, ran `TERNALCTL_TEST_BIN=<built-ternalctl> sh deploy/cli/package-unix.test.sh`, and ran `sh deploy/agent/package-linux-amd64.test.sh`.
 
-Proxy lifecycle follow-up: an internal-dispatch-only implementation passed
-`go test -race -p 1 -timeout=60s` for signal exits 130/143/129, direct child
-termination, exit 37 and stream preservation. Its main source SHA256 was
-`55b4bafa713fdc53a958582a79f9d6419d6232ca9aca53652557dad756cb3a27`;
-the sanitized result is `/private/tmp/ternal-proxy-lifecycle-signal-race.log`.
-The subsequent shared-runner source and public `proxy` API-fixture cases have
-not been compiled or executed under the resource hold. Their required next run
-is:
+## Bounded Go process-lifecycle evidence
+
+These are macOS arm64 fixture results, not whole application or actual bridge
+qualification. Current positive source is commit
+`fb0799fa8bbba15ec660edde0f06409e0d9a93b9`, tree
+`95d9ce8efde3c509b2a208bfdf971a0738e5be21`, main SHA256
+`014f347e42d7d154bcc0163f40c9d897eae5233c1661f53071bda5760c5cd0da`. Fixture
+SHA256 `3b5ce9c95877a1a37c8c584c6fd30571ac55d8d0f1925dff0231e435f1d8f385`
+records initial `signal.Ignored` flags as false and observes causal stdin
+EOF/signal before manual cleanup. `Notify` changes signal dispositions; it
+does not prove default behavior. Test-binary hashes: negative
+`8bc455d814319c565dc7c2a8e12f33ee5c1f782e3c1a056174850ab74139f04e`, positive
+`67f8811be339f8df17e49101573801fef00fa9e9dadd683dcb338b3abb9b6730` (neither
+is the production CLI/bridge binary).
+
+Matched negative baseline: private base commit
+`627ef6d490e69c6e6a46b99d9d58c227de8345db`, tree
+`7c5fc6453122d7234a1fea9d4e796576dcabb03b`, with the same full fixture patch
+applied (modified baseline, not an unmodified commit). Baseline main SHA256
+`0707870c3c8154ea40b4989c1c02554a919532b43d6aab45ef9371e88bdd9998`. It
+exited 1 on the intended oracle: all 3 signals had no pre-cleanup EOF/signal
+event, SSH remained alive, and `Wait` had not completed (48.42s test / 49.108s
+package). This was not a compile error or timeout.
+
+Matched positive on the exact current source exited 0: all 3 signals caused
+stdin EOF before cleanup, parent exits were 143/130/129, and owned mock
+descendants were gone (0.25s test / 1.029s package). Both controls' initial
+`signal.Ignored` flags for HUP/INT/TERM were false. Environment: Go 1.27.4 darwin/arm64, OpenSSH 10.3p1,
+LibreSSL 3.3.6. Both used `GOMAXPROCS=2`, `GOPROXY=off`, `nice -n 19`,
+`gtimeout -k 10s 150s`, `-p 1`, package timeout 120s and test
+`TestSSHDescendantSignalCleanup`. Full command, logs, timing, build info,
+binary hashes, memory and disk observations are retained in
+`/private/tmp/ternal-control-run.ZlyBwZ`; preparation artifacts are in
+`/private/tmp/ternal-control-prep.6ad6lt` (archive SHA256
+`be6803c99ae463dcb9a56602b51d3687b441096347bb2a828a2687a9410a361b`, patch
+SHA256 `65342430b6790654760608bf06a1e42af186229bfced1b51045c8e2423a3916f`).
+Older raw baseline run `/private/tmp/ternal-go-B-direct.z9A8vY` on base commit
+`627ef6d490e69c6e6a46b99d9d58c227de8345db` failed all 3 signals with exit 1;
+this is separate historical evidence. The earlier
+whole-B invocation was interrupted with exit 143 after TERM/INT assertions;
+its HUP case was incomplete. It is neither a whole pass nor a whole-run failure.
+
+Separate A shared-runner `-race` subset passed signal exits 143/130/129,
+normal exit 37, stream forwarding, and ID/grant/argument behavior. It ran on
+commit `044ec899f1174f8eeb43991a5c75ac38fab0f696`, tree
+`5a2d12f3effde490bc0670a78078457ba4df4625`; fixture-only follow-up commit
+`fb0799fa8bbba15ec660edde0f06409e0d9a93b9` retained the same main SHA256.
+Direct-child TERM-ignore fallback passed (package 11.717s; fallback observed
+at 5.47s). Full command and logs are in `/private/tmp/ternal-go-ab-direct.DdRMt0`:
 
 ```sh
-go test -race -p 1 -timeout=60s ./cmd/ternalctl -run '^(TestTransportProxyTermination|TestTransportProxyPreservesExitStatus|TestTransportProxyPreservesStreams|TestTransportProxyUsesProvisionedIdentity|TestProxyUsesGrantedHomeIdentityForEndpointAndFly)$' -count=1 -v
+GOPROXY=off go test -work -race -p 1 -timeout=60s ./cmd/ternalctl -run '^(TestTransportProxyTermination|TestTransportProxyPreservesExitStatus|TestTransportProxyPreservesStreams|TestTransportProxyUsesProvisionedIdentity|TestProxyUsesGrantedHomeIdentityForEndpointAndFly)$' -count=1 -v
 ```
 
-Do not relabel the earlier internal-only result as proof for this shared source
-or the public path. OpenSSH's actual ProxyCommand signal was not observed; only
-direct SIGHUP delivery was tested.
-
-The separate prepared descendant fixture must be compiled and run after the
-resource hold; it uses a private Unix control socket for cooperative cleanup,
-never sends a signal to a recorded descendant PID, and checks ownership before
-the parent signal. It does not yet establish reproduction, cleanup success or
-the signal OpenSSH sends to its ProxyCommand:
+Matched descendant-control command (run for both the modified baseline and
+positive source):
 
 ```sh
-go test -p 1 -timeout=120s ./cmd/ternalctl -run '^TestSSHDescendantSignalCleanup$' -count=1 -v
+GOMAXPROCS=2 GOPROXY=off nice -n 19 gtimeout -k 10s 150s go test -work -p 1 -timeout=120s ./cmd/ternalctl -run '^TestSSHDescendantSignalCleanup$' -count=1 -v
 ```
+
+The fixture runs installed OpenSSH with a mock ProxyCommand. The fixture's
+earlier mock ignored stdin EOF, so after the fix SSH exited while
+the mock remained until cleanup. That is a mock-fidelity issue, not evidence of
+an actual Ternal bridge leak. The newer matched fixture observes stdin
+EOF/signal before cleanup. It still does not establish actual Ternal inner
+ProxyCommand/native bridge behavior, full relay E2E, interactive PTY, or
+forced-kill cleanup of all descendants.
+Owned process groups exited. The old diagnostic socket
+`/tmp/ternal-ssh-lifecycle-111621409/control` was retained under no-delete;
+positive individual filesystem socket paths and the earlier interrupted B
+run's Unix-socket filesystem cleanup were not verified. Do not claim all
+temporary files were removed or that the retained diagnostic socket was the
+only leftover.
 
 The full store/web/API package run passed. The focused API suite, agent failure suite, direct bridge suite, ignored real-sshd host-key test, and new failure matrix suite passed. The final corrected serial failure-matrix run reported 5 passed, 0 failed in 74.14 seconds. Earlier isolated reruns also passed: wrong direct address in 34.38s and wrong endpoint in 4.13s. Package scripts and native builds were run separately as described above.
 
