@@ -129,3 +129,27 @@ jq -e --arg host "$host_id" 'any(.[]; .host_id == $host and .key_installed == tr
 grep -q "endpoint=$server_id status=200" callback.log
 grep -q "endpoint=$client_id status=200" callback.log
 echo basic-client-eof-pass >>result.log
+
+# Exercise the full CLI path separately from the raw ssh ProxyCommand path.
+curl -fsS -H 'X-Ternal-User: fixture-user' -H 'X-Ternal-Groups: fixture-users' http://127.0.0.1:3000/hosts >outer-hosts.json
+host_name=$(jq -er --arg host "$host_id" '. as $all | [.[] | select(.id == $host) | .name] | if length == 1 and .[0] != "" and (.[0] as $name | [$all[] | select(.name == $name)] | length == 1) then .[0] else error("host name missing or ambiguous") end' outer-hosts.json)
+jq '[.[].id]' grants.json >outer-prior-grants.json
+callback_offset=$(($(wc -c < callback.log) + 1))
+udp_before=$(awk '$3 == "DROP" && $4 == "udp" {n += $1} END {print n+0}' iptables.log)
+set +e
+printf '%s\n' "printf 'ternal-ssh-outer-ok\\n'" 'exit 0' | timeout 60 ./ternalctl ssh "$host_name" >outer-ssh.out 2>outer-ssh.err
+outer_status=$?
+set -e
+echo "outer_ssh_status=$outer_status" >>result.log
+iptables -L OUTPUT -n -v -x >outer-iptables.log
+udp_after=$(awk '$3 == "DROP" && $4 == "udp" {n += $1} END {print n+0}' outer-iptables.log)
+tail -c +"$callback_offset" callback.log >outer-callback.log
+curl -fsS -H 'X-Ternal-User: fixture-user' -H 'X-Ternal-Groups: fixture-users' http://127.0.0.1:3000/access/grants >outer-grants.json
+[ "$outer_status" -eq 0 ]
+printf 'ternal-ssh-outer-ok\n' >outer-expected.out
+cmp outer-expected.out outer-ssh.out
+[ "$udp_after" -gt "$udp_before" ]
+jq -e --arg host "$host_id" --slurpfile prior outer-prior-grants.json 'any(.[]; .host_id == $host and .key_installed == true and (.id as $id | ($prior[0] | index($id)) == null))' outer-grants.json >/dev/null
+grep -q "endpoint=$server_id status=200" callback.log
+grep -q "endpoint=$client_id status=200" outer-callback.log
+echo full-ternalctl-ssh-pass >>result.log

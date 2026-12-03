@@ -36,10 +36,23 @@ Actual API policy evaluation and CLI SSH/client-relay grant issuance are
 followed by the agent's signed authorized-keys installation and ACK, relay
 callbacks for both endpoint IDs, and real OpenSSH authentication. UDP drop
 counters and byte-for-byte verification cover client EOF followed by a 2 MiB
-server response. The fixture records output in `/work`; it does not establish
+server response. This first scenario invokes raw `ssh` with `ternalctl proxy`.
+The second invokes `ternalctl ssh` by the uniquely resolved host name, sends a
+noninteractive shell command on stdin, and checks its exact output and exit
+status, a newly installed SSH grant, a fresh client relay callback, and an
+increased UDP drop counter. It also retains the server endpoint callback check.
+The new-grant check establishes only the host, installed-key state, and a new
+grant ID; it does not directly bind that grant to the client relay grant ID.
+Only the client callback must be fresh; the server callback may be from the
+earlier scenario. The IPv4-wide UDP drop increase alone does not prove the
+selected path, and IPv6 has not been verified. The two scenarios write separate
+output and result markers. The second scenario is prepared but NOT RUN: no
+qualified transport candidate is currently available.
+The fixture records output in `/work`; it does not establish
 OIDC authentication, production deployment parity, reverse half-close, or the
-failure matrix. Destroy the container and remove its disposable private keys and
-database after saving sanitized logs.
+failure matrix. After saving sanitized logs, destroy the owned container and
+remove its disposable private keys and database when the applicable cleanup
+policy permits; the current no-delete hold requires preserving existing data.
 
 For an arm64 Linux container, build and copy the observer from the repository
 root with `cd scripts/e2e-relay-observer-src && GOOS=linux GOARCH=arm64

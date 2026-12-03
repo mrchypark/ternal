@@ -16,10 +16,15 @@ resource guard later observed another Cargo/rustc process, so exclusive-phase
 qualification is not claimed. Exact-pin bridge/end-to-end and complete
 caller-cancellation requalification remain pending. Do not merge, deploy, or
 publish this candidate until required verification is complete.
-The pigeons owner subsequently reported an unconfirmed static risk: after FIN
-ACK, a reverse RESET alone may not be noticed while the local writer is
-backpressured and the connection remains open. A bounded regression and possible
-successor are pending; `eefc24f` remains a development pin, not final adoption.
+The pigeons owner confirms there is still no R1 resolution or validated
+successor: baseline, modified-runtime, and held-output/normal-FIN runtime cases
+were not run. A 138-line tests-only diff is preserved separately; its prior
+compile-only no-run does not count as runtime testing. The product patch remains
+unapplied and uncompiled. No retry or bypass is permitted. The reverse
+RESET-after-FIN-ACK/backpressure risk remains unresolved, so public `eefc24f` (tree
+`4c3189c6fb05fa636bb109786811da53b5695901`) remains review-only and is not
+final-adoptable. Final bridge/E2E/Chaos runtime qualification remains pending;
+no merge, deployment or release occurred.
 The native release matrix still includes Windows while its transport build
 deliberately fails closed; this snapshot is not suitable for a release run.
 
@@ -40,6 +45,26 @@ scope.
 Runtime shutdown with stdin open has a separate Ternal
 regression test. Existing test evidence must not be relabeled as proof for a
 different source revision or binary.
+
+Preparation based on Ternal source commit `56b4f4d` updates
+`deploy/e2e/unified-relay-container.sh` with a distinct noninteractive
+`ternalctl ssh` command path alongside the existing raw-SSH and
+`ternalctl proxy` paths. `sh -n`, ShellCheck, `git diff --check`, and same-jq
+fixture checks (old grant false/new grant true) passed. This is preparation
+only: the new path has not run against the actual runtime and is not evidence
+of combined candidate success. Server-callback accumulation and its direct
+relationship to SSH/client relay grants remain unverified; IPv6 and the actual
+inner transport path are also separate gaps.
+
+The latest read-only Kiri preflight observed API readiness on arm64 with
+containerd 2.3.4 and found no Chaos-related shared objects at that time. The
+runtime socket's existence was not checked; no Chaos installation, pod, or
+fault experiment occurred. A private preflight plan was reviewed for
+annotations, cluster/ownership/UID watching, and recovery oracles:
+`/private/tmp/ternal-chaos-preflight-20261203/isolated-chaos-preflight.md`
+(SHA256 `76449649b900a44186b8b9fa53a56450343de3f791598934a1cabc85cceaa01a`).
+Plan review is not execution evidence; installation and runtime verification
+remain pending.
 
 A focused Go subprocess qualification is now recorded, but it is not a whole-B
 pass and does not qualify the actual Ternal bridge/relay path. The A `-race`
@@ -66,13 +91,9 @@ verified; the earlier interrupted B run's Unix-socket filesystem cleanup is
 also unverified. Forced-kill cleanup of all descendants remains unqualified.
 
 See the preceding exact-pin qualification summary for the owner-reported Linux
-suite/Clippy evidence and its exclusive-phase limitation. The pigeons
-RESET-only/backpressure risk was automatically blocked before
-runtime reproduction; no product patch was applied. Therefore `eefc24f` is not
-final-adoptable, and there is no exact final pin or complete artifact
-qualification. The earlier `66972b5` development trial remains historical
-evidence only, not a substitute for the declared pin. No merge, deployment or
-release occurred.
+suite/Clippy evidence and its exclusive-phase limitation. The earlier
+`66972b5` development trial remains historical evidence only, not a substitute
+for the declared pin. No merge, deployment or release occurred.
 
 The recent unified-run container was removed. Older stopped build/test fixtures
 and temporary artifacts are retained under the shared no-deletion hold; some
