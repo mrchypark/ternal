@@ -3,13 +3,50 @@
 `unified-relay-container.sh` runs only inside a disposable Docker container
 with no default route and its own network namespace. It changes the container's
 root password and firewall; never run it against a host or shared container.
-It requires `NET_ADMIN`, OpenSSH client and server, iproute2, iptables, curl,
-jq, and GNU coreutils. Supply a fresh `/work` containing the script as `run.sh`,
+It requires `NET_ADMIN`, OpenSSH client and server, iproute2, iptables, ip6tables, curl,
+jq, xmllint and GNU coreutils. Supply a fresh `/work` containing the entry as
+`run.sh`, the function-only `unified-relay-common.sh`,
 `unified-relay.toml` as `relay.toml`, Linux builds of `ternalctl`, `ternal-api`,
 `ternal-agent`, and `scripts/e2e-relay-observer-src` as `observer`. Mount a
 verified Ternal transport bridge and iroh relay as `/fixture/bridge` and
 `/fixture/iroh-relay`. Keep `/fixture` read-only. Run the container with
 `--network none --cap-add NET_ADMIN` and no published ports.
+An external owner must verify container identity and exclusive disposable
+network namespace before execution; in-container checks cannot prove ownership.
+The script rejects IPv4 or IPv6 default routes, a non-read-only `/fixture`
+mount, and unexpected or symlinked `/work` inputs. It installs and checks
+IPv4 and IPv6 UDP drop rules, failing if either cannot be configured. These
+new guards have not yet been exercised inside a container.
+
+`unified-relay-k8s.sh` is a separate Kiri entry and must not be used as a
+substitute for the Docker entry. The external owner must first verify and keep
+watching the exact namespace, Pod and node UIDs, labels, image digest, mounts,
+capabilities, `hostNetwork: false`, and NetworkPolicy. Downward API files are
+additional checks, not ownership proof. The entry currently accepts only a
+verified private IPv4 relay Service address and requires private IPv4 Pod IP,
+no mounted service-account token, a read-only `/fixture`, and fresh `/work`.
+Stage it as `/work/run.sh`, with the common library alongside it. The API binds
+app loopback ports 3000 and 24381; the observer API proxy binds loopback 24383,
+and its callback binds the app Pod IP at 24382 and forwards to loopback 24381.
+Invoke the K8s entry with the verified relay Service IPv4 followed by a hold
+duration in seconds from 300 through 600. The relay Service exposes only port
+3340. The relay Pod's resolved config must
+point its callback to the verified app Pod IP at 24382. After API and observer
+readiness the app writes `/work/app-ready`; the external owner may then start
+the relay Pod. The app waits at most 90 attempts for relay HTTP readiness
+before starting the agent. After the baseline succeeds, the app keeps its
+API, agent, observer and sshd running and atomically writes
+`/work/ready-for-chaos` with the run ID, Pod UID and monotonic start/deadline.
+The external owner must verify the exact Pod UID and run/role labels, conduct
+and independently verify the fault and recovery, then atomically rename a
+regular file to `/work/owner-finish` containing exactly `run_id=<run ID>` and
+`pod_uid=<Pod UID>` on separate lines. A matching marker requests cleanup; it
+is not itself proof that fault or recovery succeeded. A missing marker at the
+monotonic deadline fails with exit 124; TERM also triggers cleanup. The owner
+must verify the owned Pod and its disposable volume are removed after saving
+sanitized logs. These K8s checks and startup ordering are untested.
+The caller must still verify the container ID, labels, mounts and network
+namespace before execution; the in-container checks do not replace that gate.
 
 Provide `/work/source-provenance.txt` from the exact clean Ternal checkout used
 to build the binaries, with one line each: `source_head=<git rev-parse HEAD>`,
@@ -42,17 +79,73 @@ noninteractive shell command on stdin, and checks its exact output and exit
 status, a newly installed SSH grant, a fresh client relay callback, and an
 increased UDP drop counter. It also retains the server endpoint callback check.
 The new-grant check establishes only the host, installed-key state, and a new
-grant ID; it does not directly bind that grant to the client relay grant ID.
+grant ID; SSH and relay grants are separate records. For the outer scenario,
+the loopback observer proxies the actual CLI API requests and records only
+the returned relay grant's public ID, host ID and client endpoint ID. The
+fixture checks those fields against the actual host and client endpoint and
+requires an established TCP connection to the relay owned by a bridge
+descended from the outer CLI process. It
+does not record response bodies, credentials or keys. The fixture also checks
+typed cells in the existing administrator audit page for the returned client
+grant ID and endpoint, and for an unexpired server renewal event whose endpoint
+matches the enrolled server and whose actor matches the device serial. The
+fixture records its start time after checking the fresh work directory, and
+requires a renewal created during this run and after a pre-outer boundary.
+The server heartbeat is signature-verified before renewal. The fixture also
+checks an agent-descendant bridge TCP connection and probes current admission
+for the server endpoint before the outer attempt. The probe is not a relay
+daemon callback. An earlier accepted callback for the same endpoint is
+correlated separately; a callback does not identify the particular grant that
+authorized it. These new checks are not yet run.
 Only the client callback must be fresh; the server callback may be from the
-earlier scenario. The IPv4-wide UDP drop increase alone does not prove the
-selected path, and IPv6 has not been verified. The two scenarios write separate
+earlier scenario. UDP drop rules and the IPv4-wide counter increase alone do
+not prove the selected path; IPv6 packet denial has not been verified at runtime.
+The two scenarios write separate
 output and result markers. The second scenario is prepared but NOT RUN: no
 qualified transport candidate is currently available.
-The fixture records output in `/work`; it does not establish
+The new policy-denial/no-SSH-grant, missing-token/ungranted-endpoint relay
+callback, and wrong-user-key/no-command-marker cases are also prepared but
+NOT RUN. Relay callback denial is not a live relay-daemon denial test. The
+fixture records output in `/work`; it does not establish
 OIDC authentication, production deployment parity, reverse half-close, or the
 failure matrix. After saving sanitized logs, destroy the owned container and
 remove its disposable private keys and database when the applicable cleanup
 policy permits; the current no-delete hold requires preserving existing data.
+
+## Coverage boundary
+
+The following nine top-level focused Go tests passed on the recorded dirty
+Ternal source snapshot, not on a built image or a live bridge. The first
+offline attempts for `web` and `api` failed because locked modules were not
+cached; the exact missing versions were fetched through the official Go proxy
+with checksum verification before the offline retries. Commands used
+`GOMAXPROCS=2 GOPROXY=off GOTOOLCHAIN=local`, `nice -n 19`, `-mod=readonly`,
+`-p 1`, package timeout 120 seconds and an outer 180-second timeout. Full
+commands, output, source hashes and retry history are preserved in
+`/private/tmp/ternal-go-verified.fr3abv/`:
+
+- Store: `TestCreateRelayAccessGrantWritesGrantAndAuditAtomically`,
+  `TestRenewRelayAccessGrantReplacesPriorEndpointGrant`,
+  `TestRelayGrantAuditFailureRollsBackCreateAndRenew`.
+- Web: `TestAuditRelayFieldsAreBoundedAndEscaped`,
+  `TestPortalRejectsAdminViewsForRegularUsers`.
+- API: `TestSignedDeviceHeartbeatAndAuthorizedKeys`,
+  `TestRelayAdmissionRequiresBearerAndActiveGrant`.
+- Device authentication: `TestSignedPayloadAndFreshness`,
+  `TestFreshRejectsExtremeTimestamps`.
+
+Observer tests `TestObserveGrant`, `TestPrivateEndpoint` and `TestSafeEndpoint`
+passed separately; see `observer-k8s.log` in the same evidence directory. The
+later common-body and K8s-entry edits have not been exercised in a container.
+
+| Case | Existing focused evidence | Combined fixture status |
+| --- | --- | --- |
+| Policy denial without SSH grant | `TestFailureMatrixPolicyDenialCreatesNoSSHGrant` | Prepared, not run |
+| Agent install, signed ACK and invalid ACK | `TestFailureMatrixInstallFailureDoesNotAcknowledge`, `TestFailureMatrixRejectedSignedAckBlocksSuccess`, `TestFailureMatrixInvalidAckSignatureDoesNotInstallGrant` | Not implemented |
+| Missing, expired or wrong-ID relay authorization | `TestRelayAdmissionRequiresBearerAndActiveGrant`, `TestFailureMatrixExpiredRelayGrantIsDenied` | Missing token and ungranted ID prepared; expired grant and relay-daemon denial not implemented |
+| Wrong SSH host or user key | `direct_ssh_enforces_host_key`, `denied_ssh_identity_never_runs_remote_command` | Wrong user key prepared; wrong host key not implemented |
+| Initial unavailable relay | `unavailable_relay_initial_connect_exits_without_banner` | Not implemented |
+| Server-first, half-close and residual data | `direct_bridge_preserves_server_first_and_half_close`, `server_half_close_does_not_discard_later_client_data` | Raw SSH client EOF and residual output only in historical run; new candidate not run |
 
 For an arm64 Linux container, build and copy the observer from the repository
 root with `cd scripts/e2e-relay-observer-src && GOOS=linux GOARCH=arm64
@@ -60,7 +153,8 @@ CGO_ENABLED=0 go build -o "$WORK/observer" .`; set `WORK` to an absolute,
 fresh private directory first. Build the three Ternal binaries with
 `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$WORK/ternal-api"
 ./cmd/ternal-api`, repeating for `ternal-agent` and `ternalctl`. Copy this
-fixture script to `$WORK/run.sh` and the TOML file to `$WORK/relay.toml`.
+fixture entry to `$WORK/run.sh`, the common library to
+`$WORK/unified-relay-common.sh`, and the TOML file to `$WORK/relay.toml`.
 
 The server grant is not fixture-inserted: the API verifies the agent heartbeat,
 then a healthy heartbeat calls `RenewRelayAccessGrant` for its verified endpoint
