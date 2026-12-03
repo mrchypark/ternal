@@ -1,5 +1,9 @@
 # Verification
 
+The latest isolated transport results and remaining gates are recorded in
+[`pigeons-integration-verification.md`](pigeons-integration-verification.md).
+That evidence does not replace the repository checks or environment-bound checks below.
+
 ## Deterministic repository checks
 
 Run `./scripts/run-all-tests.sh`. It verifies:

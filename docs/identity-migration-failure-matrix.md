@@ -2,6 +2,11 @@
 
 Scope: disposable local Ternal identity/CLI/agent fixtures. Direct execution in this slice was on macOS arm64; the isolated Linux combined scenario is reported separately by the root session. No production identity, operator credentials, managed cloud, or deployment was used. Passing unit and fixture tests do not stand in for a combined live path.
 
+This file preserves the earlier slice's evidence and NOT RUN states. Later exact-source
+Linux/macOS, combined relay, and Kiri results are recorded in
+[`pigeons-integration-verification.md`](pigeons-integration-verification.md); consult that
+handoff for current qualification rather than treating this historical snapshot as current.
+
 ## Results
 
 | Scenario | Result | Evidence / limit |
