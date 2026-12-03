@@ -77,7 +77,14 @@ func TestSSHDescendantSignalCleanup(t *testing.T) {
 				case "/hosts":
 					_, _ = w.Write([]byte(`[{"id":"host-test","name":"edge","ssh_user":"test"}]`))
 				case "/access/ssh":
-					_ = json.NewEncoder(w).Encode(map[string]any{"program": ssh, "args": []string{"-F", "/dev/null", "-o", proxy, "127.0.0.1"}, "grant_id": "grant-test"})
+					args := []string{
+						"-F", "/dev/null", "-o", proxy,
+						"-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+						"-o", "IdentityFile=none", "-o", "IdentityAgent=none",
+						"-o", "UserKnownHostsFile=/dev/null", "-o", "GlobalKnownHostsFile=/dev/null",
+						"-o", "StrictHostKeyChecking=yes", "test@127.0.0.1",
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"program": ssh, "args": args, "grant_id": "grant-test"})
 				case "/access/grants/grant-test/key-status":
 					_, _ = w.Write([]byte(`{"installed":true}`))
 				default:
