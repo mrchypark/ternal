@@ -13,6 +13,9 @@ check_provenance() {
 server_audit_count() {
   xmllint --html --xpath "count(//tr[td[2]='device:TEST-UNIFIED' and td[3]='relay.grant.renewed' and td[4]='host / $host_id' and string-length(td[5])=36 and td[6]='$server_id' and number(td[7])>$audit_now and number(td[8])>=$run_started and number(td[8])>$renewal_boundary])" "$1" 2>/dev/null
 }
+udp_drops() {
+  awk '$3 == "DROP" && ($4 == "udp" || $4 == "17") {n += $1} END {print n+0}' "$1"
+}
 relay_socket_for() {
   root_pid=$1
   ss -H -tnp state established "( dst $relay_ip and dport = :3340 )" >"$2"
@@ -191,7 +194,7 @@ status=$?
 set -e
 echo "ssh_status=$status" >>result.log
 iptables -L OUTPUT -n -v -x >iptables.log
-awk '$3 == "DROP" && $4 == "udp" && $1 > 0 {found=1} END {exit !found}' iptables.log
+[ "$(udp_drops iptables.log)" -gt 0 ]
 curl -fsS -H 'X-Ternal-User: fixture-user' -H 'X-Ternal-Groups: fixture-users' http://127.0.0.1:3000/access/grants >grants.json
 [ "$status" -eq 0 ]
 [ "$(wc -c < ssh.out)" -eq 4194319 ]
@@ -214,11 +217,16 @@ grep -q 'Permission denied' wrong-key.err
 echo wrong-ssh-key-denied-pass >>result.log
 
 # Exercise the full CLI path separately from the raw ssh ProxyCommand path.
+root_home=$(awk -F: '$1 == "root" && $3 == 0 {print $6}' /etc/passwd)
+[ "$root_home" = /root ] && [ ! -e /root/.ssh ] && [ ! -L /root/.ssh ] || { echo 'fresh root SSH home required' >&2; exit 1; }
+mkdir -m 700 /root/.ssh
+cp /work/client-home/.ssh/id_ed25519 /root/.ssh/id_ed25519
+chmod 600 /root/.ssh/id_ed25519
 curl -fsS -H 'X-Ternal-User: fixture-user' -H 'X-Ternal-Groups: fixture-users' http://127.0.0.1:3000/hosts >outer-hosts.json
 host_name=$(jq -er --arg host "$host_id" '. as $all | [.[] | select(.id == $host) | .name] | if length == 1 and .[0] != "" and (.[0] as $name | [$all[] | select(.name == $name)] | length == 1) then .[0] else error("host name missing or ambiguous") end' outer-hosts.json)
 jq '[.[].id]' grants.json >outer-prior-grants.json
 callback_offset=$(($(wc -c < callback.log) + 1))
-udp_before=$(awk '$3 == "DROP" && $4 == "udp" {n += $1} END {print n+0}' iptables.log)
+udp_before=$(udp_drops iptables.log)
 renewal_boundary=$(date +%s)
 i=0
 while :; do
@@ -252,7 +260,7 @@ outer_pid=
 set -e
 echo "outer_ssh_status=$outer_status" >>result.log
 iptables -L OUTPUT -n -v -x >outer-iptables.log
-udp_after=$(awk '$3 == "DROP" && $4 == "udp" {n += $1} END {print n+0}' outer-iptables.log)
+udp_after=$(udp_drops outer-iptables.log)
 tail -c +"$callback_offset" callback.log >outer-callback.log
 curl -fsS -H 'X-Ternal-User: fixture-user' -H 'X-Ternal-Groups: fixture-users' http://127.0.0.1:3000/access/grants >outer-grants.json
 [ "$outer_status" -eq 0 ]
