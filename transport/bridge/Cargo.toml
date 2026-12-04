@@ -7,7 +7,7 @@ edition = "2024"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 iroh = "1.4.1"
-iroh-pigeons = { git = "https://github.com/mrchypark/pigeons", rev = "c565b13b2403244f0337889f7d44516602980ce7" }
+iroh-pigeons = { git = "https://github.com/mrchypark/pigeons", rev = "66adb147fc9536e92d808e6f868a9fdd8eef3aba" }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "time"] }
 z32 = "1.3"
 

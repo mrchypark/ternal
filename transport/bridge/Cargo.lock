@@ -1625,7 +1625,7 @@ dependencies = [
 [[package]]
 name = "iroh-pigeons"
 version = "0.2.4"
-source = "git+https://github.com/mrchypark/pigeons?rev=c565b13b2403244f0337889f7d44516602980ce7#c565b13b2403244f0337889f7d44516602980ce7"
+source = "git+https://github.com/mrchypark/pigeons?rev=66adb147fc9536e92d808e6f868a9fdd8eef3aba#66adb147fc9536e92d808e6f868a9fdd8eef3aba"
 dependencies = [
  "anyhow",
  "clap",
