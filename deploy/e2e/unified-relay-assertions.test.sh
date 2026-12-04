@@ -4,6 +4,12 @@ dir=$(mktemp -d "${TMPDIR:-/tmp}/ternal-assert-test.XXXXXX")
 trap 'rm -rf "$dir"' EXIT HUP INT TERM
 # shellcheck disable=SC1091
 . "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/unified-relay-common.sh"
+if [ "${1:-}" = --check-forwarded-marker ]; then
+  [ "$#" -eq 3 ] || exit 2
+  validate_barrier_marker "$2" "$3"
+  exit $?
+fi
+[ "$#" -eq 0 ] || exit 2
 : >"$dir/empty"
 endpoint=$(awk 'BEGIN { for (i = 0; i < 64; i++) printf "a" }')
 challenge=$(awk 'BEGIN { for (i = 0; i < 64; i++) printf "b" }')
@@ -11,6 +17,52 @@ printf 'endpoint=%s\nchallenge=%s\nupstream_status=403\nforwarded_status=403\n' 
 cp "$dir/expected-forwarded" "$dir/forwarded"
 validate_barrier_marker "$dir/forwarded" "$dir/expected-forwarded"
 validate_denial 1 1000 1 1 "$dir/empty" "$dir/absent" "$dir/forwarded" "$dir/expected-forwarded"
+printf 'endpoint=%s\nchallenge=%s\nphase=release\n' "$endpoint" "$challenge" >"$dir/release-source"
+publish_release_marker "$dir/release-source" "$dir/release"
+validate_barrier_marker "$dir/release" "$dir/release-source"
+if publish_release_marker "$dir/release-source" "$dir/release"; then exit 1; fi
+validate_barrier_marker "$dir/release" "$dir/release-source"
+printf unchanged >"$dir/symlink-target"
+ln -s "$dir/symlink-target" "$dir/release-link"
+if publish_release_marker "$dir/release-source" "$dir/release-link"; then exit 1; fi
+assert_release_symlink_preserved() {
+  [ -L "$1" ] || return 1
+  [ "$(readlink "$1")" = "$2" ] || return 1
+  [ -f "$2" ] || return 1
+  [ ! -L "$2" ] || return 1
+  [ "$(cat "$2")" = unchanged ] || return 1
+}
+assert_release_symlink_preserved "$dir/release-link" "$dir/symlink-target"
+rm "$dir/release-link"
+if assert_release_symlink_preserved "$dir/release-link" "$dir/symlink-target"; then exit 1; fi
+ln -s "$dir/symlink-target" "$dir/release-link"
+rm "$dir/release-link"
+printf replacement >"$dir/release-link"
+if assert_release_symlink_preserved "$dir/release-link" "$dir/symlink-target"; then exit 1; fi
+[ "$(cat "$dir/symlink-target")" = unchanged ] || exit 1
+rm "$dir/release-link"
+ln -s "$dir/symlink-target" "$dir/release-link"
+assert_release_symlink_preserved "$dir/release-link" "$dir/symlink-target"
+
+# Early no-ready marker_io, plus untrusted fields that must not be retained.
+mkdir "$dir/no-ready"
+[ ! -e "$dir/no-ready/ready" ] || exit 1
+{
+  printf '2026/12/04 05:55:13 endpoint=%s barrier_wait=failed reason=marker_io\n' "$endpoint"
+  printf '2026/12/04 05:55:13 endpoint=%s barrier_wait=failed reason=deadline\n' "$endpoint"
+  printf '2026/12/04 05:55:13 endpoint=%s barrier_wait=failed reason=unknown\n' "$endpoint"
+  printf '2026/12/04 05:55:13 Authorization: synthetic-header-must-not-be-copied\n'
+  printf '2026/12/04 05:55:13 endpoint=%s challenge=synthetic-nonce body=synthetic-body\n' "$endpoint"
+} >"$dir/callback.log"
+{
+  printf '2026/12/04 05:55:13 endpoint=%s barrier_wait=failed reason=marker_io\n' "$endpoint"
+  printf '2026/12/04 05:55:13 endpoint=%s barrier_wait=failed reason=deadline\n' "$endpoint"
+} >"$dir/expected-diagnostics"
+collect_barrier_diagnostics "$dir/callback.log" "$dir/collected-diagnostics"
+cmp -s "$dir/collected-diagnostics" "$dir/expected-diagnostics"
+if grep -Eq 'synthetic-header|synthetic-nonce|synthetic-body|unknown|forwarded_status' "$dir/collected-diagnostics"; then exit 1; fi
+collect_barrier_diagnostics "$dir/missing-callback.log" "$dir/empty-diagnostics"
+[ ! -s "$dir/empty-diagnostics" ] || exit 1
 for values in '0 1000 1 1' '2 1000 1 1' '101 1000 1 1' '124 1000 1 1' '137 1000 1 1' '1 45000 1 1' '1 1000 0 1' '1 1000 1 0'; do
   # shellcheck disable=SC2086
   if validate_denial $values "$dir/empty" "$dir/absent" "$dir/forwarded" "$dir/expected-forwarded"; then exit 1; fi

@@ -21,6 +21,43 @@ validate_barrier_marker() {
   [ ! -L "$1" ] || return 1
   cmp -s "$1" "$2" || return 1
 }
+publish_release_marker() {
+  source=$1
+  target=$2
+  [ -f "$source" ] && [ ! -L "$source" ] || return 1
+  [ ! -e "$target" ] && [ ! -L "$target" ] || return 1
+  release_stage="$target.stage.$$"
+  [ ! -e "$release_stage" ] && [ ! -L "$release_stage" ] || { release_stage=''; return 1; }
+  if ! (set -C; cat "$source" >"$release_stage"); then
+    rm -f "$release_stage"
+    release_stage=''
+    return 1
+  fi
+  if ! ln "$release_stage" "$target"; then
+    rm -f "$release_stage"
+    release_stage=''
+    return 1
+  fi
+  rm "$release_stage"
+  release_stage=''
+}
+collect_barrier_diagnostics() {
+  [ "$#" -eq 2 ] || return 2
+  input=$1
+  output=$2
+  [ ! -L "$input" ] || return 1
+  if [ -e "$input" ]; then [ -f "$input" ] || return 1; fi
+  [ ! -e "$output" ] && [ ! -L "$output" ] || return 1
+  (set -C; : >"$output") || return 1
+  [ -e "$input" ] || return 0
+  if grep -E '^[0-9/ :]+ endpoint=[a-f0-9]{64} barrier_wait=failed reason=(context_cancelled|deadline|release_mismatch|marker_io)$' "$input" >"$output"; then
+    return 0
+  else
+    rc=$?
+    [ "$rc" -eq 1 ] || { rm -f "$output"; return "$rc"; }
+    return 0
+  fi
+}
 validate_denial() {
   [ "$#" -eq 8 ] || return 2
   [ "$1" -eq 1 ] || return 1
@@ -96,6 +133,7 @@ hold_for_chaos() {
 cleanup() {
   result=$?
   trap - EXIT HUP INT TERM
+  if [ -n "${release_stage:-}" ]; then rm -f "$release_stage" || true; fi
   pids="${denied_pid:-} ${outer_pid:-} ${agent_pid:-} ${relay_pid:-} ${observer_pid:-} ${api_pid:-} ${sshd_pid:-}"
   for pid in $pids; do kill "$pid" 2>/dev/null || true; done
   for phase in TERM KILL; do
@@ -334,7 +372,7 @@ printf '%s\n' "$challenge" | grep -Eq '^[a-f0-9]{64}$' || { echo 'invalid denial
 printf 'endpoint=%s\nchallenge=%s\nphase=ready\n' "$ungranted_endpoint" "$challenge" >denial-ready-expected
 validate_barrier_marker /work/admission-barrier/ready denial-ready-expected || { echo 'invalid denial ready marker' >&2; return 1; }
 printf 'endpoint=%s\nchallenge=%s\nphase=release\n' "$ungranted_endpoint" "$challenge" >denial-release-marker
-(set -C; cat denial-release-marker > /work/admission-barrier/release) || { echo 'denial release marker write failed' >&2; return 1; }
+publish_release_marker denial-release-marker /work/admission-barrier/release || { echo 'denial release marker write failed' >&2; return 1; }
 set +e
 wait "$denied_pid"; denied_status=$?
 denied_pid=
@@ -342,6 +380,7 @@ set -e
 denial_ended=$(awk '{printf "%.0f", $1 * 1000}' /proc/uptime)
 denial_elapsed=$((denial_ended - denial_started))
 tail -c +"$denial_callback_offset" callback.log >denied-callback.log
+grep -E '^[0-9/ :]+ endpoint=[a-f0-9]{64} barrier_wait=failed reason=(context_cancelled|deadline|release_mismatch|marker_io)$' denied-callback.log >denial-barrier-diagnostics.log || true
 denial_callback=0
 if grep -q "endpoint=$ungranted_endpoint upstream_status=403" denied-callback.log; then denial_callback=1; fi
 printf 'endpoint=%s\nchallenge=%s\nupstream_status=403\nforwarded_status=403\n' "$ungranted_endpoint" "$challenge" >denial-forwarded-expected

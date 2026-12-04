@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -35,6 +37,18 @@ type heldAdmission struct {
 	challenge string
 }
 
+type barrierFailureReason string
+
+const (
+	barrierContextCancelled barrierFailureReason = "context_cancelled"
+	barrierDeadline         barrierFailureReason = "deadline"
+	barrierReleaseMismatch  barrierFailureReason = "release_mismatch"
+	barrierMarkerIO         barrierFailureReason = "marker_io"
+)
+
+var errReleaseMarkerMismatch = errors.New("release marker mismatch")
+var errAdmissionBarrierDeadline = errors.New("admission barrier deadline")
+
 func markerContents(endpoint, challenge, phase string) []byte {
 	return []byte(fmt.Sprintf("endpoint=%s\nchallenge=%s\nphase=%s\n", endpoint, challenge, phase))
 }
@@ -63,15 +77,61 @@ func readRegularFile(path string) ([]byte, error) {
 }
 
 func writeExclusiveFile(path string, contents []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	return writeExclusiveFileWithHook(path, contents, nil)
+}
+
+func writeExclusiveFileWithHook(path string, contents []byte, afterStage func()) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".marker-stage-*")
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(contents); err != nil {
+	stage := f.Name()
+	defer func() { _ = os.Remove(stage) }()
+	if err := f.Chmod(0600); err != nil {
 		_ = f.Close()
 		return err
 	}
-	return f.Close()
+	n, err := f.Write(contents)
+	if err != nil {
+		_ = f.Close()
+		return err
+	}
+	if n != len(contents) {
+		_ = f.Close()
+		return io.ErrShortWrite
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if afterStage != nil {
+		afterStage()
+	}
+	// A same-directory hard link publishes the completed inode atomically and
+	// fails if any destination entry already exists, including a symlink.
+	if err := os.Link(stage, path); err != nil {
+		return err
+	}
+	if err := os.Remove(stage); err != nil {
+		return fmt.Errorf("remove staged marker: %w", err)
+	}
+	return nil
+}
+
+func barrierWaitFailureReason(err error) barrierFailureReason {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return barrierContextCancelled
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, errAdmissionBarrierDeadline):
+		return barrierDeadline
+	case errors.Is(err, errReleaseMarkerMismatch):
+		return barrierReleaseMismatch
+	default:
+		return barrierMarkerIO
+	}
 }
 
 func newAdmissionBarrier(dir string) (*admissionBarrier, error) {
@@ -124,12 +184,12 @@ func (b *admissionBarrier) wait(r *http.Request, status int) (heldAdmission, err
 		case <-r.Context().Done():
 			return held, r.Context().Err()
 		case <-timer.C:
-			return held, fmt.Errorf("admission barrier timed out")
+			return held, errAdmissionBarrierDeadline
 		case <-ticker.C:
 			contents, err := readRegularFile(filepath.Join(b.dir, "release"))
 			if err == nil {
 				if !bytes.Equal(contents, markerContents(id, challenge, "release")) {
-					return held, fmt.Errorf("release marker mismatch")
+					return held, errReleaseMarkerMismatch
 				}
 				if b.afterReleaseForTest != nil {
 					b.afterReleaseForTest()
@@ -211,9 +271,10 @@ func callbackHandler(upstream string, client *http.Client, barrier *admissionBar
 		log.Printf("endpoint=%s upstream_status=%d", endpoint, resp.StatusCode)
 		held, err := barrier.wait(r, resp.StatusCode)
 		if err != nil {
-			log.Printf("endpoint=%s barrier_wait=failed", endpoint)
-			http.Error(w, "admission observation failed", http.StatusGatewayTimeout)
-			return
+			log.Printf("endpoint=%s barrier_wait=failed reason=%s", endpoint, barrierWaitFailureReason(err))
+			// The barrier is only an observation gate. Keep the upstream decision
+			// and body even when local evidence collection fails.
+			held = heldAdmission{}
 		}
 		w.WriteHeader(resp.StatusCode)
 		if _, err := io.Copy(w, resp.Body); err != nil {
