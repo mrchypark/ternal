@@ -16,6 +16,32 @@ server_audit_count() {
 udp_drops() {
   awk '$3 == "DROP" && ($4 == "udp" || $4 == "17") {n += $1} END {print n+0}' "$1"
 }
+validate_barrier_marker() {
+  [ -f "$1" ] || return 1
+  [ ! -L "$1" ] || return 1
+  cmp -s "$1" "$2" || return 1
+}
+validate_denial() {
+  [ "$#" -eq 8 ] || return 2
+  [ "$1" -eq 1 ] || return 1
+  [ "$2" -lt 45000 ] || return 1
+  [ "$3" -eq 1 ] || return 1
+  [ "$4" -eq 1 ] || return 1
+  [ -f "$5" ] || return 1
+  [ ! -L "$5" ] || return 1
+  [ ! -s "$5" ] || return 1
+  [ ! -e "$6" ] || return 1
+  [ ! -L "$6" ] || return 1
+  validate_barrier_marker "$7" "$8" || return 1
+}
+validate_audits() {
+  [ "$1" -ge 1 ] || return 1
+  [ "$2" -ge 1 ] || return 1
+}
+validate_rejected_ssh() {
+  [ "$1" -ne 0 ] || return 1
+  [ "$1" -ne 124 ] || return 1
+}
 relay_socket_for() {
   root_pid=$1
   ss -H -tnp state established "( dst $relay_ip and dport = :3340 )" >"$2"
@@ -70,7 +96,7 @@ hold_for_chaos() {
 cleanup() {
   result=$?
   trap - EXIT HUP INT TERM
-  pids="${outer_pid:-} ${agent_pid:-} ${relay_pid:-} ${observer_pid:-} ${api_pid:-} ${sshd_pid:-}"
+  pids="${denied_pid:-} ${outer_pid:-} ${agent_pid:-} ${relay_pid:-} ${observer_pid:-} ${api_pid:-} ${sshd_pid:-}"
   for pid in $pids; do kill "$pid" 2>/dev/null || true; done
   for phase in TERM KILL; do
     i=0
@@ -102,7 +128,7 @@ cleanup() {
   exit "$result"
 }
 install_cleanup() {
-  outer_pid='' agent_pid='' relay_pid='' observer_pid='' api_pid='' sshd_pid=''
+  denied_pid='' outer_pid='' agent_pid='' relay_pid='' observer_pid='' api_pid='' sshd_pid=''
   trap cleanup EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
@@ -144,7 +170,8 @@ export TERNAL_AGENT_RELAY_URLS="$relay_url" TERNAL_AGENT_HEARTBEAT_SECONDS=1 TER
 ./ternal-agent enroll "$fingerprint" TEST-UNIFIED >enroll.log
 server_id=$(./ternalctl transport-identity)
 host_id=$(awk -F '\t' '$1 == "device" {print $3}' enroll.log)
-[ -n "$host_id" ] && [ -n "$server_id" ]
+[ -n "$host_id" ]
+[ -n "$server_id" ]
 admin -X POST -d '{"name":"fixture-policy","principal":"groups=fixture-users","host_selector":"*","ssh_users":["root"]}' http://127.0.0.1:3000/policies/ >policy.json
 export HOME=/work/client-home TERNAL_USER=fixture-user TERNAL_GROUPS=fixture-users
 client_id=$(./ternalctl transport-identity)
@@ -156,7 +183,7 @@ iptables -A OUTPUT -p udp -j DROP
 ip6tables -A OUTPUT -p udp -j DROP
 iptables -C OUTPUT -p udp -j DROP
 ip6tables -C OUTPUT -p udp -j DROP
-/work/observer --callback-bind="$callback_ip:24382" >callback.log 2>&1 & observer_pid=$!
+/work/observer --callback-bind="$callback_ip:24382" --admission-barrier-dir=/work/admission-barrier >callback.log 2>&1 & observer_pid=$!
 i=0
 until curl --max-time 2 -sS -o /dev/null "http://$callback_ip:24382/" && curl --max-time 2 -fsS http://127.0.0.1:24383/ready >/dev/null; do
   i=$((i + 1)); [ "$i" -lt 30 ] || { echo observer-not-ready >&2; exit 1; }; sleep 1
@@ -180,10 +207,12 @@ jq -S '[.[]? | .id] | sort' policy-after.json >policy-after-ids.json
 cmp policy-before-ids.json policy-after-ids.json
 echo policy-denial-no-grant-pass >>result.log
 ungranted_id=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
-[ "$ungranted_id" != "$server_id" ] && [ "$ungranted_id" != "$client_id" ]
+[ "$ungranted_id" != "$server_id" ]
+[ "$ungranted_id" != "$client_id" ]
 missing_status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "X-Iroh-Nodeid: $client_id" http://127.0.0.1:24381/internal/iroh-relay/access)
 ungranted_status=$(printf 'header = "Authorization: Bearer %s"\n' "$TERNAL_RELAY_ACCESS_TOKEN" | curl -sS -K - -o /dev/null -w '%{http_code}' -X POST -H "X-Iroh-Nodeid: $ungranted_id" http://127.0.0.1:24381/internal/iroh-relay/access)
-[ "$missing_status" = 401 ] && [ "$ungranted_status" = 403 ]
+[ "$missing_status" = 401 ]
+[ "$ungranted_status" = 403 ]
 echo relay-callback-denial-pass >>result.log
 printf 'fixture %s\n' "$(cat /work/host-key.pub)" >known_hosts
 printf 'server=%s\nclient=%s\nhost=%s\n' "$server_id" "$client_id" "$host_id" >ids.log
@@ -202,8 +231,8 @@ dd if=/dev/zero bs=65536 count=64 2>/dev/null >expected.out
 printf server-residual >>expected.out
 cmp expected.out ssh.out
 jq -e --arg host "$host_id" 'any(.[]; .host_id == $host and .key_installed == true)' grants.json >/dev/null
-grep -q "endpoint=$server_id status=200" callback.log
-grep -q "endpoint=$client_id status=200" callback.log
+grep -q "endpoint=$server_id forwarded_status=200" callback.log
+grep -q "endpoint=$client_id forwarded_status=200" callback.log
 echo basic-client-eof-pass >>result.log
 
 ssh-keygen -q -t ed25519 -N '' -f /work/client-home/.ssh/wrong_ed25519
@@ -211,7 +240,7 @@ set +e
 timeout 45 ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o HostKeyAlias=fixture -o UserKnownHostsFile=/work/known_hosts -o "ProxyCommand=$proxy" -i /work/client-home/.ssh/wrong_ed25519 root@fixture 'touch /work/forbidden-marker' >wrong-key.out 2>wrong-key.err
 wrong_status=$?
 set -e
-[ "$wrong_status" -ne 0 ] && [ "$wrong_status" -ne 124 ]
+validate_rejected_ssh "$wrong_status"
 grep -q 'Permission denied' wrong-key.err
 [ ! -e /work/forbidden-marker ]
 echo wrong-ssh-key-denied-pass >>result.log
@@ -269,8 +298,8 @@ printf 'ternal-ssh-outer-ok\n' >outer-expected.out
 cmp outer-expected.out outer-ssh.out
 [ "$udp_after" -gt "$udp_before" ]
 jq -e --arg host "$host_id" --slurpfile prior outer-prior-grants.json 'any(.[]; .host_id == $host and .key_installed == true and (.id as $id | ($prior[0] | index($id)) == null))' outer-grants.json >/dev/null
-grep -q "endpoint=$server_id status=200" callback.log
-grep -q "endpoint=$client_id status=200" outer-callback.log
+grep -q "endpoint=$server_id forwarded_status=200" callback.log
+grep -q "endpoint=$client_id forwarded_status=200" outer-callback.log
 jq -en --arg id "$host_id" --arg server "$server_id" --arg client "$client_id" '($id | test("^[a-f0-9-]{36}$")) and ($server | test("^[a-f0-9]{64}$")) and ($client | test("^[a-f0-9]{64}$"))' >/dev/null
 grep -Eq "grant=[a-f0-9-]+ host=$host_id endpoint=$client_id$" outer-callback.log
 client_grant_id=$(sed -n "s/.*grant=\([a-f0-9-]*\) host=$host_id endpoint=$client_id$/\1/p" outer-callback.log | tail -n 1)
@@ -280,8 +309,60 @@ now=$(date +%s)
 audit_now=$now
 server_audit=$(server_audit_count outer-audit.html)
 client_audit=$(xmllint --html --xpath "count(//tr[td[3]='relay.grant.created' and td[4]='host / $host_id' and td[5]='$client_grant_id' and td[6]='$client_id' and number(td[7])>$now and number(td[8])>=$outer_started])" outer-audit.html 2>/dev/null)
-[ "$server_audit" -ge 1 ] && [ "$client_audit" -ge 1 ]
+validate_audits "$server_audit" "$client_audit"
 echo full-ternalctl-ssh-pass >>result.log
+
+[ ! -e /work/ungranted-dir ]
+ungranted_endpoint=$(./ternalctl transport-identity --key-dir /work/ungranted-dir)
+jq -en --arg id "$ungranted_endpoint" --arg server "$server_id" --arg client "$client_id" '($id | test("^[a-f0-9]{64}$")) and $id != $server and $id != $client' >/dev/null
+printf '%s' "$ungranted_endpoint" > /work/admission-barrier/endpoint
+printf '%s\n' "$ungranted_endpoint" >ungranted-public-id.txt
+denial_callback_offset=$(($(wc -c < callback.log) + 1))
+denial_started=$(awk '{printf "%.0f", $1 * 1000}' /proc/uptime)
+timeout 45 /fixture/bridge fly "$server_id" --key-dir /work/ungranted-dir --expected-id "$ungranted_endpoint" --relay-url "$relay_url" </dev/null >denied.out 2>denied.err & denied_pid=$!
+denial_tcp=0
+i=0
+while [ "$i" -lt 400 ]; do
+  if [ -f /work/admission-barrier/ready ] && [ ! -L /work/admission-barrier/ready ] && relay_socket_for "$denied_pid" denied-relay-sockets.log; then denial_tcp=1; break; fi
+  kill -0 "$denied_pid" 2>/dev/null || break
+  sleep 0.02
+  i=$((i + 1))
+done
+[ "$denial_tcp" -eq 1 ] || { echo 'denial relay TCP not observed' >&2; return 1; }
+challenge=$(sed -n 's/^challenge=//p' /work/admission-barrier/ready)
+printf '%s\n' "$challenge" | grep -Eq '^[a-f0-9]{64}$' || { echo 'invalid denial challenge' >&2; return 1; }
+printf 'endpoint=%s\nchallenge=%s\nphase=ready\n' "$ungranted_endpoint" "$challenge" >denial-ready-expected
+validate_barrier_marker /work/admission-barrier/ready denial-ready-expected || { echo 'invalid denial ready marker' >&2; return 1; }
+printf 'endpoint=%s\nchallenge=%s\nphase=release\n' "$ungranted_endpoint" "$challenge" >denial-release-marker
+(set -C; cat denial-release-marker > /work/admission-barrier/release) || { echo 'denial release marker write failed' >&2; return 1; }
+set +e
+wait "$denied_pid"; denied_status=$?
+denied_pid=
+set -e
+denial_ended=$(awk '{printf "%.0f", $1 * 1000}' /proc/uptime)
+denial_elapsed=$((denial_ended - denial_started))
+tail -c +"$denial_callback_offset" callback.log >denied-callback.log
+denial_callback=0
+if grep -q "endpoint=$ungranted_endpoint upstream_status=403" denied-callback.log; then denial_callback=1; fi
+printf 'endpoint=%s\nchallenge=%s\nupstream_status=403\nforwarded_status=403\n' "$ungranted_endpoint" "$challenge" >denial-forwarded-expected
+denial_forwarded=0
+if validate_barrier_marker /work/admission-barrier/forwarded denial-forwarded-expected; then denial_forwarded=1; fi
+printf 'denied_endpoint=%s\ndenied_status=%s\ndenied_elapsed_ms=%s\ndenial_tcp=%s\ndenial_callback=%s\ndenial_forwarded=%s\n' "$ungranted_endpoint" "$denied_status" "$denial_elapsed" "$denial_tcp" "$denial_callback" "$denial_forwarded" >denial-result.log
+validate_denial "$denied_status" "$denial_elapsed" "$denial_tcp" "$denial_callback" denied.out /work/denied-backend-marker /work/admission-barrier/forwarded denial-forwarded-expected
+timeout 45 ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o HostKeyAlias=fixture -o UserKnownHostsFile=/work/known_hosts -o "ProxyCommand=$proxy" -i /work/client-home/.ssh/id_ed25519 root@fixture 'printf relay-neighbor-ok' >denial-neighbor.out 2>denial-neighbor.err
+printf relay-neighbor-ok >denial-neighbor-expected.out
+cmp denial-neighbor.out denial-neighbor-expected.out
+curl --max-time 10 -fsS -H 'X-Ternal-User: fixture-user' -H 'X-Ternal-Groups: fixture-users' -H 'X-CSRF-Token: dev-csrf' -H 'Content-Type: application/json' -d "{\"host_id\":\"$host_id\",\"client_endpoint_id\":\"$ungranted_endpoint\",\"ssh_user\":\"root\",\"ttl\":300}" http://127.0.0.1:3000/access/relay-grants >causal-grant.json
+jq -e --arg id "$ungranted_endpoint" --arg host "$host_id" '.client_endpoint_id == $id and .host_id == $host' causal-grant.json >/dev/null
+[ "$(./ternalctl transport-identity --key-dir /work/ungranted-dir)" = "$ungranted_endpoint" ]
+causal_offset=$(($(wc -c < callback.log) + 1))
+causal_proxy="/fixture/bridge fly $server_id --key-dir /work/ungranted-dir --expected-id $ungranted_endpoint --relay-url $relay_url"
+timeout 45 ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o HostKeyAlias=fixture -o UserKnownHostsFile=/work/known_hosts -o "ProxyCommand=$causal_proxy" -i /work/client-home/.ssh/id_ed25519 root@fixture 'printf same-endpoint-granted-ok' >causal.out 2>causal.err
+tail -c +"$causal_offset" callback.log >causal-callback.log
+grep -q "endpoint=$ungranted_endpoint forwarded_status=200" causal-callback.log
+printf same-endpoint-granted-ok >causal-expected.out
+cmp causal.out causal-expected.out
+echo relay-same-endpoint-denied-then-granted-pass >>result.log
 if [ "$scenario" = k8s ]; then
   hold_for_chaos "$4" /work "$5" "$6"
 fi
