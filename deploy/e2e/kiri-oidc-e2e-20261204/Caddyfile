@@ -1,0 +1,4 @@
+:3000 {
+	tls /run/tls/tls.crt /run/tls/tls.key
+	reverse_proxy 127.0.0.1:3001
+}

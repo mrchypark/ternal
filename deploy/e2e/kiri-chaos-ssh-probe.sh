@@ -15,6 +15,7 @@ mkdir -p /work/chaos-probe
 export HOME=/work/client-home XDG_CONFIG_HOME=/work/agent-config
 export TERNAL_SESSION_COOKIE=local-fixture TERNAL_CSRF_TOKEN=dev-csrf
 export TERNAL_USER=fixture-user TERNAL_GROUPS=fixture-users
+export TERNAL_DEV_HEADERS=1
 export TERNAL_API_URL=http://127.0.0.1:24383 TERNAL_TRANSPORT_BIN=/fixture/bridge
 admin() { curl --max-time 5 -fsS -H 'X-Ternal-User: local-admin' -H 'X-Ternal-Groups: ternal-admins' -H 'X-CSRF-Token: dev-csrf' "$@"; }
 user_api() { curl --max-time 5 -fsS -H 'X-Ternal-User: fixture-user' -H 'X-Ternal-Groups: fixture-users' "$@"; }
@@ -32,6 +33,12 @@ require_unused() {
     for path do
         [ ! -e "$path" ] && [ ! -L "$path" ] || return 1
     done
+}
+ready_marker_seen() {
+    grep -Fxq chaos-session-ready "$1"
+}
+write_fault_result() {
+    jq -n --argjson status "$1" --argjson start "$2" --argjson finished "$3" --arg stderr "$4" --argjson marker "$5" '{actual_ssh_exit:$status,started_monotonic:$start,ended_monotonic:$finished,stderr_kind:$stderr,marker_received:$marker}'
 }
 run_id=$(field run_id); pod_uid=$(field pod_uid); deadline=$(field deadline_monotonic)
 check_probe_identity "$run_id" "$pod_uid" || exit 1
@@ -66,12 +73,12 @@ case "$mode" in
     child=$!
     trap 'kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; exit 143' HUP INT TERM
     i=0
-    while ! grep -Fxq chaos-session-ready chaos-fault.out; do
+    while ! ready_marker_seen chaos-fault.out; do
       kill -0 "$child" 2>/dev/null || break
       [ "$i" -lt 600 ] || break
       i=$((i + 1)); sleep 0.1
     done
-    if grep -Fxq chaos-session-ready chaos-fault.out; then
+    if ready_marker_seen chaos-fault.out; then
       jq -n --arg run "$run_id" --arg pod "$pod_uid" --argjson started "$(monotonic_seconds)" '{run_id:$run,pod_uid:$pod,started_monotonic:$started}' >chaos-probe/ssh-started.tmp
       mv chaos-probe/ssh-started.tmp chaos-probe/ssh-started.json
     fi
@@ -79,7 +86,7 @@ case "$mode" in
     trap - HUP INT TERM
     marker=false; [ ! -f chaos-probe/ssh-started.json ] || marker=true
     stderr_kind=empty; [ ! -s chaos-fault.err ] || stderr_kind=nonempty
-    jq -n --argjson status "$status" --argjson start "$start" --argjson end "$(monotonic_seconds)" --arg stderr "$stderr_kind" --argjson marker "$marker" '{actual_ssh_exit:$status,started_monotonic:$start,ended_monotonic:$end,stderr_kind:$stderr,marker_received:$marker}' >chaos-probe/fault-result.json
+    write_fault_result "$status" "$start" "$(monotonic_seconds)" "$stderr_kind" "$marker" >chaos-probe/fault-result.json
     exit "$status"
     ;;
   recover)

@@ -175,6 +175,31 @@ create() {
     uid=$(jq -er --arg run "$run" 'select(.metadata.labels["ternal.dev/run-id"] == $run) | .metadata.uid | select(type == "string" and length > 0)' "$2") || return 1
     unknown=0
 }
+wait_pod_ready() {
+    pod_name=$1 pod_uid=$2 container_name=$3
+    if kubectl --context kiri --request-timeout=90s -n "$ns" wait --for=condition=Ready "pod/$pod_name" --timeout=80s >/dev/null; then
+        return 0
+    else
+        wait_status=$?
+    fi
+    current_uid=$(kubectl --context kiri --request-timeout=5s -n "$ns" get pod "$pod_name" -o jsonpath='{.metadata.uid}') || current_uid=''
+    if [ "$current_uid" = "$pod_uid" ] && [ -n "$pod_uid" ]; then
+        # The logs API cannot make the read atomic with these UID checks.
+        if captured=$(kubectl --context kiri --request-timeout=5s -n "$ns" logs "$pod_name" -c "$container_name" --tail=80); then
+            current_uid=$(kubectl --context kiri --request-timeout=5s -n "$ns" get pod "$pod_name" -o jsonpath='{.metadata.uid}') || current_uid=''
+            if [ "$current_uid" = "$pod_uid" ]; then
+                printf '%s\n' "$captured" >"$dir/$pod_name-$container_name.log"
+            else
+                echo "log discarded: Pod UID unavailable or changed for $pod_name" >&2
+            fi
+        else
+            echo "log unavailable for $pod_name/$container_name" >&2
+        fi
+    else
+        echo "log not collected: Pod UID unavailable or changed for $pod_name" >&2
+    fi
+    return "$wait_status"
+}
 jq -n --arg ns "$ns" --arg run "$run" '{apiVersion:"v1",kind:"Service",metadata:{name:"kiri-relay",namespace:$ns,labels:{"ternal.dev/run-id":$run,"ternal.dev/role":"relay"}},spec:{type:"ClusterIP",selector:{"ternal.dev/run-id":$run,"ternal.dev/role":"relay"},ports:[{name:"relay-http",protocol:"TCP",port:3340,targetPort:3340}]}}' >"$dir/service.json"
 create "$dir/service.json" "$dir/service-created.json"
 service_uid=$uid
@@ -186,7 +211,7 @@ kubectl --context kiri --request-timeout=10s -n "$ns" create --dry-run=server -f
 create "$dir/app.yaml" "$dir/app-created.json"
 app_uid=$uid
 EXPECTED_APP_POD_UID=$uid
-kubectl --context kiri --request-timeout=90s -n "$ns" wait --for=condition=Ready "pod/$app" --timeout=80s >/dev/null
+wait_pod_ready "$app" "$app_uid" stage-fixture
 app_json=$(get -n "$ns" get pod "$app")
 EXPECTED_APP_POD_IP=$(printf '%s\n' "$app_json" | jq -er --arg uid "$app_uid" 'select(.metadata.uid == $uid) | .status.podIP')
 EXPECTED_APP_CONTAINER_ID=$(printf '%s\n' "$app_json" | jq -er '.status.containerStatuses[0].containerID')
@@ -201,7 +226,7 @@ kubectl --context kiri --request-timeout=10s -n "$ns" create --dry-run=server -f
 create "$dir/relay.yaml" "$dir/relay-created.json"
 relay_uid=$uid
 EXPECTED_RELAY_POD_UID=$uid
-kubectl --context kiri --request-timeout=90s -n "$ns" wait --for=condition=Ready "pod/$relay" --timeout=80s >/dev/null
+wait_pod_ready "$relay" "$relay_uid" relay
 relay_json=$(get -n "$ns" get pod "$relay")
 EXPECTED_RELAY_POD_IP=$(printf '%s\n' "$relay_json" | jq -er --arg uid "$relay_uid" 'select(.metadata.uid == $uid) | .status.podIP')
 EXPECTED_RELAY_CONTAINER_ID=$(printf '%s\n' "$relay_json" | jq -er '.status.containerStatuses[0].containerID')
@@ -266,7 +291,34 @@ exec_app cat /work/chaos-probe/prepared.json >"$dir/prepared.json"
 kubectl --context kiri --request-timeout=0 -n "$ns" exec "$app" -- /bin/sh /fixture/kiri-chaos-ssh-probe.sh fault-session "$EXPECTED_SERVICE_IP" >"$dir/fault.log" 2>&1 & fault_pid=$!
 i=0
 until exec_app test -f /work/chaos-probe/ssh-started.json; do
-    kill -0 "$fault_pid" 2>/dev/null || exit 1
+    if ! kill -0 "$fault_pid" 2>/dev/null; then
+        if wait "$fault_pid"; then fault_exec_status=0; else fault_exec_status=$?; fi
+        fault_pid=''
+        current_uid=$(kubectl --context kiri --request-timeout=5s -n "$ns" get pod "$app" -o jsonpath='{.metadata.uid}') || current_uid=''
+        if [ "$current_uid" = "$app_uid" ]; then
+            out_tmp=$(mktemp "$dir/.fault-out.XXXXXX")
+            err_tmp=$(mktemp "$dir/.fault-err.XXXXXX")
+            result_tmp=$(mktemp "$dir/.fault-result.XXXXXX")
+            out_ok=1 err_ok=1 result_ok=1
+            exec_app cat /work/chaos-fault.out >"$out_tmp" || out_ok=0
+            exec_app cat /work/chaos-fault.err >"$err_tmp" || err_ok=0
+            exec_app cat /work/chaos-probe/fault-result.json >"$result_tmp" || result_ok=0
+            current_uid=$(kubectl --context kiri --request-timeout=5s -n "$ns" get pod "$app" -o jsonpath='{.metadata.uid}') || current_uid=''
+            if [ "$current_uid" = "$app_uid" ]; then
+                if [ "$out_ok" -eq 1 ]; then mv "$out_tmp" "$dir/chaos-fault.out"; else rm "$out_tmp"; echo 'fault stdout unavailable' >&2; fi
+                if [ "$err_ok" -eq 1 ]; then mv "$err_tmp" "$dir/chaos-fault.err"; else rm "$err_tmp"; echo 'fault stderr unavailable' >&2; fi
+                if [ "$result_ok" -eq 1 ]; then mv "$result_tmp" "$dir/fault-result.json"; else rm "$result_tmp"; echo 'fault result unavailable; actual SSH exit unknown' >&2; fi
+                printf '%s\n' "$fault_exec_status" >"$dir/fault-exec-status.txt"
+            else
+                rm "$out_tmp" "$err_tmp" "$result_tmp"
+                echo 'fault diagnostics discarded: Pod UID changed or unreadable' >&2
+            fi
+        else
+            echo 'fault diagnostics unavailable: Pod UID changed or unreadable' >&2
+        fi
+        echo 'fault SSH ended before its ready marker' >&2
+        exit 1
+    fi
     i=$((i + 1)); [ "$i" -lt 60 ] || exit 1
     sleep 1
 done

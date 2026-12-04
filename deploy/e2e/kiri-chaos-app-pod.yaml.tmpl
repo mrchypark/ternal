@@ -20,7 +20,7 @@ spec:
   hostPID: false
   hostIPC: false
   restartPolicy: Never
-  activeDeadlineSeconds: 1200
+  activeDeadlineSeconds: 1800
   initContainers:
     - name: stage-fixture
       image: ternal-kiri-payload@sha256:d8ce1e53485d12c62015ba5914f0d7f6d47eaee1876420c12c05fbaed618a0af
@@ -69,7 +69,7 @@ spec:
       imagePullPolicy: Never
       # Owner performs UID/spec verification before the bounded entry invocation:
       # kubectl exec ... -- /bin/sh /work/run.sh <verified ClusterIP> 600
-      command: ["/bin/sh", "-c", "exec sleep 1100"]
+      command: ["/bin/sh", "-c", "exec sleep 1500"]
       env:
         - {name: RELAY_SERVICE_IPV4, value: "__RELAY_SERVICE_IPV4__"}
         - {name: EXPECTED_KIRI_NODE_UID, value: "2386b3db-47b8-4161-a402-853a0fba6fe7"}

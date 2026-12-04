@@ -5,6 +5,18 @@ root=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 mkdir "$work/bin"
+check_pod_lifetimes() {
+    [ "$(grep -Fxc '  activeDeadlineSeconds: 1800' "$1" || :)" = 1 ] || return 1
+    [ "$(grep -Fxc '      command: ["/bin/sh", "-c", "exec sleep 1500"]' "$1" || :)" = 1 ] || return 1
+    [ "$(grep -Fxc '  activeDeadlineSeconds: 1800' "$2" || :)" = 1 ] || return 1
+    [ "$(grep -Fxc '          exec /payload/fixture/iroh-relay --config-path /config/relay.toml' "$2" || :)" = 1 ] || return 1
+}
+check_pod_lifetimes "$root/kiri-chaos-app-pod.yaml.tmpl" "$root/kiri-chaos-relay-pod.yaml.tmpl"
+sed 's/exec sleep 1500/exec sleep 1100/' "$root/kiri-chaos-app-pod.yaml.tmpl" >"$work/short-app.yaml"
+if check_pod_lifetimes "$work/short-app.yaml" "$root/kiri-chaos-relay-pod.yaml.tmpl"; then echo 'short app lifetime accepted' >&2; exit 1; fi
+sed 's/activeDeadlineSeconds: 1800/activeDeadlineSeconds: 1200/' "$root/kiri-chaos-relay-pod.yaml.tmpl" >"$work/short-relay.yaml"
+if check_pod_lifetimes "$root/kiri-chaos-app-pod.yaml.tmpl" "$work/short-relay.yaml"; then echo 'short relay lifetime accepted' >&2; exit 1; fi
+echo 'Pod lifetime positive and negative controls passed'
 cat >"$work/bin/kubectl" <<'EOF'
 #!/bin/sh
 set -eu
@@ -61,8 +73,18 @@ live_resources_preserved() {
     [ -e "$1/chaos.live" ] || return 1
     [ -e "$1/app.live" ] || return 1
 }
+fault_artifacts_absent() {
+    [ ! -e "$1/chaos-fault.out" ] || return 1
+    [ ! -e "$1/chaos-fault.err" ] || return 1
+    [ ! -e "$1/fault-result.json" ] || return 1
+    [ ! -e "$1/fault-exec-status.txt" ] || return 1
+}
 mkdir "$work/assertion-fixture"
 assertion_fixture=$work/assertion-fixture
+fault_artifacts_absent "$assertion_fixture"
+touch "$assertion_fixture/chaos-fault.out"
+if fault_artifacts_absent "$assertion_fixture"; then echo 'fault absence assertion missed leftover' >&2; exit 1; fi
+rm "$assertion_fixture/chaos-fault.out"
 touch "$assertion_fixture/chaos" "$assertion_fixture/app" "$assertion_fixture/chaos.live" "$assertion_fixture/app.live"
 cleanup_resources_preserved "$assertion_fixture"
 live_resources_preserved "$assertion_fixture"
@@ -169,7 +191,7 @@ case $cmd in
         if [ "$FAKE_CASE" = replacement ]; then jq '.metadata.uid="replacement"' "$FAKE_STATE/chaos.json"; exit; fi
       fi ;;
     esac
-    case "$*" in *'-o name'*) printf '%s/%s\n' "$resource" "$1"; exit 0 ;; esac
+    case "$*" in *'-o name'*) printf '%s/%s\n' "$resource" "$1"; exit 0 ;; *'-o jsonpath={.metadata.uid}'*) if [ -e "$FAKE_STATE/fault-captured" ] && [ "$FAKE_CASE" = fault-early-uid ]; then echo replacement; exit 0; fi; if [ -e "$FAKE_STATE/log-read" ]; then case $FAKE_CASE in log-replacement) echo replacement; exit 0 ;; log-read-error) exit 1 ;; esac; fi; jq -r .metadata.uid "$FAKE_STATE/$file.json"; exit 0 ;; esac
     if [ "$file" = chaos ] && [ -e "$FAKE_STATE/fault-done" ]; then
       printf 'all-recovered\n' >>"$FAKE_STATE/events"
       jq '.status.conditions=[{type:"AllRecovered",status:"True"}] | .status.experiment.desiredPhase="Stop" | .status.experiment.containerRecords |= map(.phase="Not Injected")' "$FAKE_STATE/chaos.json"
@@ -186,7 +208,8 @@ case $cmd in
       printf 'create-%s\n' "$object" >>"$FAKE_STATE/events"
     fi
     cat "$FAKE_STATE/$object.json" ;;
-  wait) exit 0 ;;
+  wait) case "$FAKE_CASE:$*" in init-failure:*|log-replacement:*|log-read-error:*|relay-failure:*relay-20261203*) exit 1 ;; *) exit 0 ;; esac ;;
+  logs) printf '%s\n' "$*" >>"$FAKE_STATE/log-requests"; touch "$FAKE_STATE/log-read"; printf 'fixture failure evidence\n' ;;
   delete)
     case $1 in --raw=*) name=${1##*/} ;; *) exit 1 ;; esac
     case $name in ternal-app-relay-partition-30s) file=chaos ;; ternal-kiri-chaos-app-20261203) file=app ;; ternal-kiri-chaos-relay-20261203) file=relay ;; kiri-relay) file=service ;; *) exit 1 ;; esac
@@ -212,13 +235,16 @@ case $cmd in
       '/bin/sh /fixture/kiri-chaos-ssh-probe.sh prepare '*) printf 'prepare\n' >>"$FAKE_STATE/events" ;;
       'cat /work/chaos-probe/prepared.json') printf '{"server_grant":"old"}\n' ;;
       '/bin/sh /fixture/kiri-chaos-ssh-probe.sh fault-session '*)
+        case $FAKE_CASE in fault-early|fault-early-uid|fault-early-no-result|fault-early-no-out|fault-early-no-err) exit 255 ;; esac
         printf 'ssh-start\n' >>"$FAKE_STATE/events"; touch "$FAKE_STATE/ssh-started"
         while [ ! -e "$FAKE_STATE/injected-observed" ]; do /bin/sleep 0.1; done
         touch "$FAKE_STATE/fault-done"; printf 'ssh-failure\n' >>"$FAKE_STATE/events"; exit 255 ;;
       'test -f /work/chaos-probe/ssh-started.json') test -e "$FAKE_STATE/ssh-started" ;;
+      'cat /work/chaos-fault.out') [ "$FAKE_CASE" != fault-early-no-out ] || exit 1; printf 'not-ready\n' ;;
+      'cat /work/chaos-fault.err') touch "$FAKE_STATE/fault-captured"; [ "$FAKE_CASE" != fault-early-no-err ] || exit 1; printf 'fixture SSH failed\n' ;;
       awk*) printf 'injected-observed\n' >>"$FAKE_STATE/events"; touch "$FAKE_STATE/injected-observed"; printf '10\n' ;;
       'test -f /work/chaos-probe/fault-result.json') test -e "$FAKE_STATE/fault-done" ;;
-      'cat /work/chaos-probe/fault-result.json') printf '{"marker_received":true,"actual_ssh_exit":255,"ended_monotonic":20}\n' ;;
+      'cat /work/chaos-probe/fault-result.json') [ "$FAKE_CASE" != fault-early-no-result ] || exit 1; printf '{"marker_received":true,"actual_ssh_exit":255,"ended_monotonic":20}\n' ;;
       '/bin/sh /fixture/kiri-chaos-ssh-probe.sh recover '*) printf 'fresh-grants-and-recovery\n' >>"$FAKE_STATE/events"; touch "$FAKE_STATE/recovery-done" ;;
       'cat /work/chaos-probe/recovery-result.json') printf '{"actual_ssh_exit":0,"client_callback":true,"server_callback":true,"client_audit":true,"server_audit":true,"key_installed":true,"relay_socket_observed":true,"udp_before":1,"udp_after":2}\n' ;;
       '/bin/sh -ec '*owner-finish*) printf 'atomic-finish\n' >>"$FAKE_STATE/events"; touch "$FAKE_STATE/finish" ;;
@@ -281,13 +307,42 @@ prepare_full_fixture() (
   jq -n '{metadata:{uid:"daemonset"},status:{desiredNumberScheduled:1,currentNumberScheduled:1,numberReady:1},spec:{template:{spec:{hostPID:true,hostNetwork:false,hostIPC:false,containers:[{name:"chaos-daemon",image:"cr.chaos-mesh.dev/chaos-mesh/chaos-daemon:v2.8.9@sha256:b6b487b0cc77866c20c39c33f9bff5be305f394fa73b4a59130f1e5b2bd5c46f",securityContext:{privileged:true},args:[],command:["/usr/local/bin/chaos-daemon","--runtime","containerd","--http-port","31766","--grpc-port","31767","--ca","/etc/chaos-daemon/cert/ca.crt","--cert","/etc/chaos-daemon/cert/tls.crt","--key","/etc/chaos-daemon/cert/tls.key","--runtime-socket-path","/host-run/containerd.sock"],resources:{requests:{cpu:"50m",memory:"64Mi"},limits:{cpu:"500m",memory:"256Mi"}},volumeMounts:[{name:"socket-path",mountPath:"/host-run"}]}],volumes:[{name:"socket-path",hostPath:{path:"/run/k3s/containerd"}},{name:"sys",hostPath:{path:"/sys"}},{name:"modules",hostPath:{path:"/lib/modules"}}]}}}}' >"$work/daemonset.json"
 )
 
-for FAKE_CASE in normal api replacement exit0 startup handover missing-marker wrong-status normal-again; do
+for FAKE_CASE in normal api replacement exit0 startup handover missing-marker wrong-status init-failure relay-failure log-replacement log-read-error fault-early fault-early-uid fault-early-no-result fault-early-no-out fault-early-no-err normal-again; do
   FAKE_STATE="$test_root/full-$FAKE_CASE"
   prepare_full_fixture "$FAKE_STATE"
   export FAKE_STATE FAKE_CASE
   if PATH="$test_root/full-bin:$PATH" TMPDIR="$FAKE_STATE" gtimeout --kill-after=5s 90s sh "$root/kiri-chaos-external-run.sh" >"$FAKE_STATE/runner.log" 2>&1; then rc=0; else rc=$?; fi
   case $FAKE_CASE in normal|normal-again) [ "$rc" -eq 0 ] ;; *) [ "$rc" -ne 0 ] ;; esac || { cat "$FAKE_STATE/runner.log" >&2; echo "unexpected runner exit $FAKE_CASE: $rc" >&2; exit 1; }
   case $FAKE_CASE in
+    fault-early|fault-early-uid|fault-early-no-result|fault-early-no-out|fault-early-no-err)
+      set -- "$FAKE_STATE"/ternal-chaos-run.*
+      if [ "$FAKE_CASE" != fault-early-uid ]; then
+        if [ "$FAKE_CASE" = fault-early-no-out ]; then [ ! -e "$1/chaos-fault.out" ] || exit 1; grep -F 'fault stdout unavailable' "$FAKE_STATE/runner.log" >/dev/null; else grep -Fx 'not-ready' "$1/chaos-fault.out" >/dev/null; fi
+        if [ "$FAKE_CASE" = fault-early-no-err ]; then [ ! -e "$1/chaos-fault.err" ] || exit 1; grep -F 'fault stderr unavailable' "$FAKE_STATE/runner.log" >/dev/null; else grep -Fx 'fixture SSH failed' "$1/chaos-fault.err" >/dev/null; fi
+        grep -Fx 255 "$1/fault-exec-status.txt" >/dev/null
+        if [ "$FAKE_CASE" = fault-early-no-result ]; then
+          [ ! -e "$1/fault-result.json" ] || { echo 'missing result unexpectedly published' >&2; exit 1; }
+          grep -F 'fault result unavailable; actual SSH exit unknown' "$FAKE_STATE/runner.log" >/dev/null
+        fi
+      else
+        fault_artifacts_absent "$1" || { echo 'untrusted fault artifacts published' >&2; exit 1; }
+        grep -F 'fault diagnostics discarded: Pod UID changed or unreadable' "$FAKE_STATE/runner.log" >/dev/null
+      fi
+      grep -F 'fault SSH ended before its ready marker' "$FAKE_STATE/runner.log" >/dev/null
+      if grep -q '^create-chaos$' "$FAKE_STATE/events"; then echo 'early SSH failure reached fault injection' >&2; exit 1; fi
+      [ "$(sed -n '/^delete-/p' "$FAKE_STATE/events")" = "$(printf 'delete-app\ndelete-relay\ndelete-service')" ]
+      continue ;;
+    init-failure|relay-failure|log-replacement|log-read-error)
+      set -- "$FAKE_STATE"/ternal-chaos-run.*
+      case $FAKE_CASE in
+        init-failure) grep -Fx 'fixture failure evidence' "$1/ternal-kiri-chaos-app-20261203-stage-fixture.log" >/dev/null; grep -F -- '-c stage-fixture' "$FAKE_STATE/log-requests" >/dev/null ;;
+        relay-failure) grep -Fx 'fixture failure evidence' "$1/ternal-kiri-chaos-relay-20261203-relay.log" >/dev/null; grep -F -- '-c relay' "$FAKE_STATE/log-requests" >/dev/null ;;
+        log-replacement|log-read-error) [ ! -e "$1/ternal-kiri-chaos-app-20261203-stage-fixture.log" ]; grep -F 'log discarded: Pod UID unavailable or changed' "$FAKE_STATE/runner.log" >/dev/null ;;
+      esac
+      if grep -q '^create-chaos$' "$FAKE_STATE/events"; then echo 'init failure reached fault injection' >&2; exit 1; fi
+      if [ "$FAKE_CASE" = relay-failure ]; then expected_deletes=$(printf 'delete-app\ndelete-relay\ndelete-service'); else expected_deletes=$(printf 'delete-app\ndelete-service'); fi
+      [ "$(sed -n '/^delete-/p' "$FAKE_STATE/events")" = "$expected_deletes" ]
+      continue ;;
     exit0|startup|missing-marker|wrong-status)
       if grep -q '^create-chaos$' "$FAKE_STATE/events"; then echo "$FAKE_CASE progressed without a live ready watcher" >&2; exit 1; fi
       deletes=$(sed -n '/^delete-/p' "$FAKE_STATE/events")
