@@ -61,8 +61,57 @@ mkdir "$dir/no-ready"
 collect_barrier_diagnostics "$dir/callback.log" "$dir/collected-diagnostics"
 cmp -s "$dir/collected-diagnostics" "$dir/expected-diagnostics"
 if grep -Eq 'synthetic-header|synthetic-nonce|synthetic-body|unknown|forwarded_status' "$dir/collected-diagnostics"; then exit 1; fi
+# The collector runs in a subshell so caller variables and options stay intact.
+rc=0 input=caller-input output=caller-output
+case $- in *e*) errexit_before=on;; *) errexit_before=off;; esac
+collect_barrier_diagnostics "$dir/callback.log" "$dir/sentinel-found"
+[ "$rc" = 0 ] || exit 1
+[ "$input" = caller-input ] || exit 1
+[ "$output" = caller-output ] || exit 1
+case $- in *e*) errexit_after=on;; *) errexit_after=off;; esac
+[ "$errexit_before" = "$errexit_after" ]
+: >"$dir/empty-callback.log"
+rc=0 input=empty-input output=empty-output
+collect_barrier_diagnostics "$dir/empty-callback.log" "$dir/empty-existing-diagnostics"
+[ "$rc" = 0 ] || exit 1
+[ "$input" = empty-input ] || exit 1
+[ "$output" = empty-output ] || exit 1
+[ ! -s "$dir/empty-existing-diagnostics" ] || exit 1
+rc=41 input=missing-input output=missing-output
 collect_barrier_diagnostics "$dir/missing-callback.log" "$dir/empty-diagnostics"
 [ ! -s "$dir/empty-diagnostics" ] || exit 1
+[ "$rc" = 41 ] || exit 1
+[ "$input" = missing-input ] || exit 1
+[ "$output" = missing-output ] || exit 1
+original_path=$PATH
+mkdir "$dir/fakebin"
+printf '#!/bin/sh\nexit 2\n' >"$dir/fakebin/grep"
+chmod 700 "$dir/fakebin/grep"
+PATH="$dir/fakebin:$PATH"
+export PATH
+rc=53 input=error-input output=error-output
+if collect_barrier_diagnostics "$dir/callback.log" "$dir/grep-error-output"; then exit 1; else collector_status=$?; fi
+[ "$collector_status" -eq 2 ] || exit 1
+[ "$rc" = 53 ] || exit 1
+[ "$input" = error-input ] || exit 1
+[ "$output" = error-output ] || exit 1
+[ -f "$dir/grep-error-output" ] || exit 1
+[ ! -s "$dir/grep-error-output" ] || exit 1
+PATH=$original_path
+export PATH
+test_outer_exit_status() {
+  e2e_container_exit=$1
+  e2e_collection_exit=0
+  collect_barrier_diagnostics "$dir/missing-callback.log" "$dir/outer-$1-diagnostics" || e2e_collection_exit=$?
+  [ "$e2e_container_exit" = "$1" ] || return 1
+  [ "$e2e_collection_exit" -eq 0 ] || return 1
+  [ "$e2e_container_exit" -eq 0 ] || return 1
+  printf 'continued\n' >"$dir/outer-$1-continued"
+}
+test_outer_exit_status 0
+[ -f "$dir/outer-0-continued" ] || exit 1
+if test_outer_exit_status 7; then exit 1; fi
+[ ! -e "$dir/outer-7-continued" ] || exit 1
 for values in '0 1000 1 1' '2 1000 1 1' '101 1000 1 1' '124 1000 1 1' '137 1000 1 1' '1 45000 1 1' '1 1000 0 1' '1 1000 1 0'; do
   # shellcheck disable=SC2086
   if validate_denial $values "$dir/empty" "$dir/absent" "$dir/forwarded" "$dir/expected-forwarded"; then exit 1; fi

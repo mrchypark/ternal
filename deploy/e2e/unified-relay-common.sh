@@ -41,7 +41,7 @@ publish_release_marker() {
   rm "$release_stage"
   release_stage=''
 }
-collect_barrier_diagnostics() {
+collect_barrier_diagnostics() (
   [ "$#" -eq 2 ] || return 2
   input=$1
   output=$2
@@ -53,11 +53,11 @@ collect_barrier_diagnostics() {
   if grep -E '^[0-9/ :]+ endpoint=[a-f0-9]{64} barrier_wait=failed reason=(context_cancelled|deadline|release_mismatch|marker_io)$' "$input" >"$output"; then
     return 0
   else
-    rc=$?
-    [ "$rc" -eq 1 ] || { rm -f "$output"; return "$rc"; }
+    grep_status=$?
+    [ "$grep_status" -eq 1 ] || return "$grep_status"
     return 0
   fi
-}
+)
 validate_denial() {
   [ "$#" -eq 8 ] || return 2
   [ "$1" -eq 1 ] || return 1
