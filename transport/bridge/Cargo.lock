@@ -1625,7 +1625,7 @@ dependencies = [
 [[package]]
 name = "iroh-pigeons"
 version = "0.2.4"
-source = "git+https://github.com/mrchypark/pigeons?rev=eefc24f9d4a5c35a25f0c82314fa51bc73b19507#eefc24f9d4a5c35a25f0c82314fa51bc73b19507"
+source = "git+https://github.com/mrchypark/pigeons?rev=108ecc13149c6b4c738781012f274963d45cd358#108ecc13149c6b4c738781012f274963d45cd358"
 dependencies = [
  "anyhow",
  "clap",
@@ -2738,9 +2738,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs8"

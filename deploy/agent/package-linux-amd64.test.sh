@@ -3,6 +3,8 @@ set -eu
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo_dir=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
+# shellcheck source=/dev/null
+. "$script_dir/pigeons-build.env"
 work=$(mktemp -d)
 
 cleanup() {
@@ -31,7 +33,7 @@ for platform in linux-amd64 linux-arm64; do
 	tar -tzf "$archive" | grep "^ternal-agent-$platform/ternal-agent$" >/dev/null
 	grep "Ternal agent $platform bundle" "$package/README.txt" >/dev/null
 	grep -F 'glibc 2.39 or newer (Ubuntu 24.04 baseline)' "$package/README.txt" >/dev/null
-	grep -F 'mrchypark/pigeons 0.2.4 (62e65bd0bb99fcb43dd4e506e554bfa88766dd46), MIT licensed' "$package/README.txt" >/dev/null
+	grep -F "$PIGEONS_REPOSITORY $PIGEONS_VERSION ($PIGEONS_COMMIT), MIT licensed" "$package/README.txt" >/dev/null
 	grep 'Permission is hereby granted, free of charge' "$package/LICENSE.pigeons" >/dev/null
 
 	cp "$archive" "$work/first-$platform.tar.gz"
