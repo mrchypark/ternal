@@ -31,16 +31,17 @@ contract=/run/oidc-contract
 for file in invalid-credentials-http-status invalid-credentials-marker bad-interaction-http-status bad-interaction-marker; do
 	[ -r "$contract/$file" ] || { echo 'provider rejection contract is unavailable' >&2; exit 1; }
 done
-IFS= read -r invalid_credentials_status <"$contract/invalid-credentials-http-status"
-IFS= read -r invalid_credentials_marker <"$contract/invalid-credentials-marker"
-IFS= read -r bad_interaction_status <"$contract/bad-interaction-http-status"
-IFS= read -r bad_interaction_marker <"$contract/bad-interaction-marker"
-for status_input in "$invalid_credentials_status" "$bad_interaction_status"; do
-	case "$status_input" in [1-5][0-9][0-9]) ;; *) echo 'provider rejection status must be a valid HTTP status' >&2; exit 1 ;; esac
-done
+IFS= read -r invalid_credentials_status <"$contract/invalid-credentials-http-status" || [ -n "$invalid_credentials_status" ]
+IFS= read -r invalid_credentials_marker <"$contract/invalid-credentials-marker" || [ -n "$invalid_credentials_marker" ]
+IFS= read -r bad_interaction_status <"$contract/bad-interaction-http-status" || [ -n "$bad_interaction_status" ]
+IFS= read -r bad_interaction_marker <"$contract/bad-interaction-marker" || [ -n "$bad_interaction_marker" ]
+case "$invalid_credentials_status:$bad_interaction_status" in
+	401:403) ;;
+	*) echo 'provider rejection statuses must be 401 for invalid credentials and 403 for invalid interaction' >&2; exit 1 ;;
+esac
 [ -n "$invalid_credentials_marker" ] && [ -n "$bad_interaction_marker" ] || { echo 'provider rejection markers must not be empty' >&2; exit 1; }
-for file in invalid-credentials-marker bad-interaction-marker; do
-	[ "$(awk 'END { print NR }' "$contract/$file")" = 1 ] || { echo 'provider rejection marker must be one line' >&2; exit 1; }
+for file in invalid-credentials-http-status invalid-credentials-marker bad-interaction-http-status bad-interaction-marker; do
+	[ "$(awk 'END { print NR }' "$contract/$file")" = 1 ] || { echo 'provider rejection value must be one line' >&2; exit 1; }
 	if grep -q '[[:cntrl:]]' "$contract/$file"; then echo 'provider rejection marker must not contain controls' >&2; exit 1; fi
 done
 : >"$evidence"

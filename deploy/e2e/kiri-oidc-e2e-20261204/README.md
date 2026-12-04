@@ -106,6 +106,10 @@ provider owner's exact rejection contract, with four files:
 values. The flow validates the supplied contract and requires its exact
 status/marker pair for each negative. The two public responses need not have
 distinct markers; do not invent a distinction that GoAuthy does not expose.
+Each public contract value must be a single nonempty line; a final LF is optional.
+This GoAuthy fixture requires status 401 for invalid credentials and 403 for an
+invalid interaction; other statuses, including 200, 429, and 5xx, fail preflight.
+Credential files are raw bytes without a final LF and are never trimmed by the flow.
 The bad-password request uses a newly minted valid interaction and the same
 form-submit path later used by successful logins. If GoAuthy does not expose a
 public signal that separates invalid credentials from other form rejection,
