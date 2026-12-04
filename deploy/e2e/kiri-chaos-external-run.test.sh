@@ -200,13 +200,15 @@ case $cmd in
     case "$*" in
       'sha256sum /config/relay.toml /payload/fixture/iroh-relay') printf '%s  /config/relay.toml\n%s  /payload/fixture/iroh-relay\n' "$FAKE_CONFIG_SHA" "$EXPECTED_RELAY_SHA256" ;;
       sha256sum*)
-        case $2 in */ternal-api) h=$EXPECTED_API_SHA256 ;; */ternal-agent) h=$EXPECTED_AGENT_SHA256 ;; */ternalctl) h=$EXPECTED_CLI_SHA256 ;; */observer) h=$EXPECTED_OBSERVER_SHA256 ;; */bridge) h=$EXPECTED_BRIDGE_SHA256 ;; */iroh-relay) h=$EXPECTED_RELAY_SHA256 ;; */kiri-chaos-ssh-probe.sh) h=$EXPECTED_PROBE_SHA256 ;; *) exit 1 ;; esac
+        case $2 in */ternal-api) h=$EXPECTED_API_SHA256 ;; */ternal-agent) h=$EXPECTED_AGENT_SHA256 ;; */ternalctl) h=$EXPECTED_CLI_SHA256 ;; */observer) h=$EXPECTED_OBSERVER_SHA256 ;; */bridge) h=$EXPECTED_BRIDGE_SHA256 ;; */iroh-relay) h=$EXPECTED_RELAY_SHA256 ;; */kiri-chaos-ssh-probe.sh) h=$EXPECTED_PROBE_SHA256 ;; */unified-relay-common.sh) h=$EXPECTED_COMMON_SHA256 ;; *) exit 1 ;; esac
         printf '%s  %s\n' "$h" "$2" ;;
       grep*) exit 0 ;;
       '/bin/sh /work/run.sh '*)
         printf 'baseline\n' >>"$FAKE_STATE/events"; touch "$FAKE_STATE/ready"
         while [ ! -e "$FAKE_STATE/finish" ]; do /bin/sleep 0.1; done ;;
       'test -f /work/ready-for-chaos') test -e "$FAKE_STATE/ready" ;;
+      'cat /work/result.log')
+        case $FAKE_CASE in missing-marker) printf 'wrong_ssh_status=255\n' ;; wrong-status) printf 'wrong_ssh_status=1\nwrong-ssh-key-denied-pass\n' ;; *) printf 'wrong_ssh_status=255\nwrong-ssh-key-denied-pass\n' ;; esac ;;
       '/bin/sh /fixture/kiri-chaos-ssh-probe.sh prepare '*) printf 'prepare\n' >>"$FAKE_STATE/events" ;;
       'cat /work/chaos-probe/prepared.json') printf '{"server_grant":"old"}\n' ;;
       '/bin/sh /fixture/kiri-chaos-ssh-probe.sh fault-session '*)
@@ -250,6 +252,7 @@ EXPECTED_RELAY_TEMPLATE_SHA256=$(shasum -a 256 "$root/kiri-chaos-relay-pod.yaml.
 EXPECTED_NETWORK_SHA256=$(shasum -a 256 "$root/kiri-chaos-relay-network.yaml" | awk '{print $1}')
 EXPECTED_PARTITION_SHA256=$(shasum -a 256 "$root/kiri-chaos-partition.yaml" | awk '{print $1}')
 EXPECTED_PROBE_SHA256=$(shasum -a 256 "$root/kiri-chaos-ssh-probe.sh" | awk '{print $1}')
+EXPECTED_COMMON_SHA256=$(shasum -a 256 "$root/unified-relay-common.sh" | awk '{print $1}')
 EXPECTED_DAEMON_CONTRACT_SHA256=$(shasum -a 256 "$root/kiri-chaos-daemon-contract.jq" | awk '{print $1}')
 EXPECTED_RELAY_CONFIG_TEMPLATE_SHA256=$(shasum -a 256 "$root/unified-relay.toml" | awk '{print $1}')
 FAKE_CONFIG_SHA=$(sed 's|127.0.0.1:24382|10.0.0.2:24382|' "$root/unified-relay.toml" | shasum -a 256 | awk '{print $1}')
@@ -258,7 +261,7 @@ export EXPECTED_APP_CONTAINER_ID EXPECTED_RELAY_CONTAINER_ID EXPECTED_API_SHA256
 export EXPECTED_OBSERVER_SHA256 EXPECTED_BRIDGE_SHA256 EXPECTED_RELAY_SHA256 EXPECTED_CONTROLLER_DEPLOYMENT_UID EXPECTED_CONTROLLER_POD_UID EXPECTED_CONTROLLER_POD_NAME
 export EXPECTED_DAEMON_POD_UID EXPECTED_DAEMONSET_UID EXPECTED_APP_NETPOL_UID EXPECTED_RELAY_NETPOL_UID
 export EXPECTED_APP_TEMPLATE_SHA256 EXPECTED_RELAY_TEMPLATE_SHA256 EXPECTED_NETWORK_SHA256 EXPECTED_PARTITION_SHA256 EXPECTED_PROBE_SHA256
-export EXPECTED_DAEMON_CONTRACT_SHA256 EXPECTED_RELAY_CONFIG_TEMPLATE_SHA256 FAKE_CONFIG_SHA
+export EXPECTED_DAEMON_CONTRACT_SHA256 EXPECTED_RELAY_CONFIG_TEMPLATE_SHA256 EXPECTED_COMMON_SHA256 FAKE_CONFIG_SHA
 
 prepare_full_fixture() (
   work=$1
@@ -278,14 +281,14 @@ prepare_full_fixture() (
   jq -n '{metadata:{uid:"daemonset"},status:{desiredNumberScheduled:1,currentNumberScheduled:1,numberReady:1},spec:{template:{spec:{hostPID:true,hostNetwork:false,hostIPC:false,containers:[{name:"chaos-daemon",image:"cr.chaos-mesh.dev/chaos-mesh/chaos-daemon:v2.8.9@sha256:b6b487b0cc77866c20c39c33f9bff5be305f394fa73b4a59130f1e5b2bd5c46f",securityContext:{privileged:true},args:[],command:["/usr/local/bin/chaos-daemon","--runtime","containerd","--http-port","31766","--grpc-port","31767","--ca","/etc/chaos-daemon/cert/ca.crt","--cert","/etc/chaos-daemon/cert/tls.crt","--key","/etc/chaos-daemon/cert/tls.key","--runtime-socket-path","/host-run/containerd.sock"],resources:{requests:{cpu:"50m",memory:"64Mi"},limits:{cpu:"500m",memory:"256Mi"}},volumeMounts:[{name:"socket-path",mountPath:"/host-run"}]}],volumes:[{name:"socket-path",hostPath:{path:"/run/k3s/containerd"}},{name:"sys",hostPath:{path:"/sys"}},{name:"modules",hostPath:{path:"/lib/modules"}}]}}}}' >"$work/daemonset.json"
 )
 
-for FAKE_CASE in normal api replacement exit0 startup handover normal-again; do
+for FAKE_CASE in normal api replacement exit0 startup handover missing-marker wrong-status normal-again; do
   FAKE_STATE="$test_root/full-$FAKE_CASE"
   prepare_full_fixture "$FAKE_STATE"
   export FAKE_STATE FAKE_CASE
   if PATH="$test_root/full-bin:$PATH" TMPDIR="$FAKE_STATE" gtimeout --kill-after=5s 90s sh "$root/kiri-chaos-external-run.sh" >"$FAKE_STATE/runner.log" 2>&1; then rc=0; else rc=$?; fi
   case $FAKE_CASE in normal|normal-again) [ "$rc" -eq 0 ] ;; *) [ "$rc" -ne 0 ] ;; esac || { cat "$FAKE_STATE/runner.log" >&2; echo "unexpected runner exit $FAKE_CASE: $rc" >&2; exit 1; }
   case $FAKE_CASE in
-    exit0|startup)
+    exit0|startup|missing-marker|wrong-status)
       if grep -q '^create-chaos$' "$FAKE_STATE/events"; then echo "$FAKE_CASE progressed without a live ready watcher" >&2; exit 1; fi
       deletes=$(sed -n '/^delete-/p' "$FAKE_STATE/events")
       [ "$deletes" = "$(printf 'delete-app\ndelete-relay\ndelete-service')" ]
@@ -295,6 +298,7 @@ for FAKE_CASE in normal api replacement exit0 startup handover normal-again; do
         grep -F 'test namespace read failed' "$1/watch.log" >/dev/null
         [ ! -e "$1/watch.ready" ]
       fi
+      case $FAKE_CASE in missing-marker|wrong-status) grep -F 'baseline wrong SSH key evidence missing or invalid' "$FAKE_STATE/runner.log" >/dev/null ;; esac
       continue ;;
     handover)
       grep -Fx create-chaos "$FAKE_STATE/events" >/dev/null

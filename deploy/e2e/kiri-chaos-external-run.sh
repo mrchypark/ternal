@@ -23,6 +23,7 @@ fi
 : "${EXPECTED_PARTITION_SHA256:?pin the partition manifest}"
 : "${EXPECTED_RELAY_CONFIG_TEMPLATE_SHA256:?pin the relay config template}"
 : "${EXPECTED_PROBE_SHA256:?pin the SSH probe}"
+: "${EXPECTED_COMMON_SHA256:?pin the common fixture}"
 : "${EXPECTED_APP_NETPOL_UID:?pin the existing app NetworkPolicy}"
 : "${EXPECTED_RELAY_NETPOL_UID:?pin the existing relay NetworkPolicy}"
 : "${EXPECTED_CONTROLLER_DEPLOYMENT_UID:?pin the controller Deployment}"
@@ -40,7 +41,7 @@ for digest in "$EXPECTED_IMAGE_MANIFEST_SHA256" "$EXPECTED_IMAGE_CONFIG_SHA256" 
     "$EXPECTED_API_SHA256" "$EXPECTED_AGENT_SHA256" "$EXPECTED_CLI_SHA256" \
     "$EXPECTED_OBSERVER_SHA256" "$EXPECTED_BRIDGE_SHA256" "$EXPECTED_RELAY_SHA256" \
     "$EXPECTED_APP_TEMPLATE_SHA256" "$EXPECTED_RELAY_TEMPLATE_SHA256" "$EXPECTED_NETWORK_SHA256" \
-    "$EXPECTED_PARTITION_SHA256" "$EXPECTED_RELAY_CONFIG_TEMPLATE_SHA256" "$EXPECTED_PROBE_SHA256" "$EXPECTED_DAEMON_CONTRACT_SHA256"; do
+    "$EXPECTED_PARTITION_SHA256" "$EXPECTED_RELAY_CONFIG_TEMPLATE_SHA256" "$EXPECTED_PROBE_SHA256" "$EXPECTED_DAEMON_CONTRACT_SHA256" "$EXPECTED_COMMON_SHA256"; do
     printf '%s\n' "$digest" | grep -Eq '^[0-9a-f]{64}$' || { echo 'invalid input digest' >&2; exit 1; }
 done
 [ "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_COMMIT" ] || { echo 'source commit mismatch' >&2; exit 1; }
@@ -55,6 +56,7 @@ check_hash "$EXPECTED_RELAY_TEMPLATE_SHA256" deploy/e2e/kiri-chaos-relay-pod.yam
 check_hash "$EXPECTED_NETWORK_SHA256" deploy/e2e/kiri-chaos-relay-network.yaml
 check_hash "$EXPECTED_PARTITION_SHA256" deploy/e2e/kiri-chaos-partition.yaml
 check_hash "$EXPECTED_PROBE_SHA256" deploy/e2e/kiri-chaos-ssh-probe.sh
+check_hash "$EXPECTED_COMMON_SHA256" deploy/e2e/unified-relay-common.sh
 check_hash "$EXPECTED_DAEMON_CONTRACT_SHA256" deploy/e2e/kiri-chaos-daemon-contract.jq
 check_hash "$EXPECTED_RELAY_CONFIG_TEMPLATE_SHA256" deploy/e2e/unified-relay.toml
 sh -n deploy/e2e/kiri-chaos-uid-watch.sh
@@ -217,7 +219,7 @@ check_relay_files() {
         printf '%s\n' "$hashes" | grep -Fx "$EXPECTED_RELAY_SHA256  /payload/fixture/iroh-relay" >/dev/null
 }
 check_relay_files
-for pair in "$EXPECTED_API_SHA256:/work/ternal-api" "$EXPECTED_AGENT_SHA256:/work/ternal-agent" "$EXPECTED_CLI_SHA256:/work/ternalctl" "$EXPECTED_OBSERVER_SHA256:/work/observer" "$EXPECTED_BRIDGE_SHA256:/fixture/bridge" "$EXPECTED_RELAY_SHA256:/fixture/iroh-relay" "$EXPECTED_PROBE_SHA256:/fixture/kiri-chaos-ssh-probe.sh"; do
+for pair in "$EXPECTED_API_SHA256:/work/ternal-api" "$EXPECTED_AGENT_SHA256:/work/ternal-agent" "$EXPECTED_CLI_SHA256:/work/ternalctl" "$EXPECTED_OBSERVER_SHA256:/work/observer" "$EXPECTED_BRIDGE_SHA256:/fixture/bridge" "$EXPECTED_RELAY_SHA256:/fixture/iroh-relay" "$EXPECTED_PROBE_SHA256:/fixture/kiri-chaos-ssh-probe.sh" "$EXPECTED_COMMON_SHA256:/work/unified-relay-common.sh"; do
     expected=${pair%%:*}; file=${pair#*:}
     actual=$(exec_app sha256sum "$file")
     [ "${actual%% *}" = "$expected" ] || { echo "fixture hash mismatch: $file" >&2; exit 1; }
@@ -253,6 +255,12 @@ until exec_app test -f /work/ready-for-chaos; do
     sleep 1
 done
 watch check
+exec_app cat /work/result.log >"$dir/baseline-result.log"
+if [ "$(grep -c '^wrong_ssh_status=' "$dir/baseline-result.log")" -ne 1 ] ||
+    ! grep -Fx 'wrong_ssh_status=255' "$dir/baseline-result.log" >/dev/null ||
+    ! grep -Fx 'wrong-ssh-key-denied-pass' "$dir/baseline-result.log" >/dev/null; then
+    echo 'baseline wrong SSH key evidence missing or invalid' >&2; exit 1
+fi
 exec_app /bin/sh /fixture/kiri-chaos-ssh-probe.sh prepare "$EXPECTED_SERVICE_IP" >"$dir/prepare.log"
 exec_app cat /work/chaos-probe/prepared.json >"$dir/prepared.json"
 kubectl --context kiri --request-timeout=0 -n "$ns" exec "$app" -- /bin/sh /fixture/kiri-chaos-ssh-probe.sh fault-session "$EXPECTED_SERVICE_IP" >"$dir/fault.log" 2>&1 & fault_pid=$!

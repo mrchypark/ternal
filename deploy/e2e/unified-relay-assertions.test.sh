@@ -133,5 +133,12 @@ validate_audits 1 1
 if validate_audits 0 1; then exit 1; fi
 if validate_audits 1 0; then exit 1; fi
 validate_rejected_ssh 255
-if validate_rejected_ssh 0; then exit 1; fi
-if validate_rejected_ssh 124; then exit 1; fi
+for wrong_status in 0 1 2 101 124 254 256; do
+  if validate_rejected_ssh "$wrong_status"; then exit 1; fi
+done
+(cd "$dir" && record_wrong_ssh_status 255)
+grep -Fx 'wrong_ssh_status=255' "$dir/result.log" >/dev/null
+for wrong_status in 0 1 124 254; do
+  if (cd "$dir" && record_wrong_ssh_status "$wrong_status"); then exit 1; fi
+done
+[ "$(grep -c '^wrong_ssh_status=' "$dir/result.log")" -eq 1 ]

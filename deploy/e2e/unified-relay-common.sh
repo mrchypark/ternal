@@ -76,8 +76,12 @@ validate_audits() {
   [ "$2" -ge 1 ] || return 1
 }
 validate_rejected_ssh() {
-  [ "$1" -ne 0 ] || return 1
-  [ "$1" -ne 124 ] || return 1
+  [ "$1" -eq 255 ]
+}
+record_wrong_ssh_status() {
+  [ "$#" -eq 1 ] || return 2
+  validate_rejected_ssh "$1" || return 1
+  printf 'wrong_ssh_status=%s\n' "$1" >>result.log
 }
 relay_socket_for() {
   root_pid=$1
@@ -278,9 +282,9 @@ set +e
 timeout 45 ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o HostKeyAlias=fixture -o UserKnownHostsFile=/work/known_hosts -o "ProxyCommand=$proxy" -i /work/client-home/.ssh/wrong_ed25519 root@fixture 'touch /work/forbidden-marker' >wrong-key.out 2>wrong-key.err
 wrong_status=$?
 set -e
-validate_rejected_ssh "$wrong_status"
 grep -q 'Permission denied' wrong-key.err
 [ ! -e /work/forbidden-marker ]
+record_wrong_ssh_status "$wrong_status"
 echo wrong-ssh-key-denied-pass >>result.log
 
 # Exercise the full CLI path separately from the raw ssh ProxyCommand path.
