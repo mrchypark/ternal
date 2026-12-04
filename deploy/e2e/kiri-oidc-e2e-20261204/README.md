@@ -13,9 +13,10 @@ separately owned issuer, accounts, CA, and service.
   `/payload/work/ternal-api`; parent has separately verified the retained API
   binary SHA-256 and byte identity against current `cmd`/`internal` sources.
 - API and test-client image is the already-imported Kiri payload
-  `ternal-kiri-payload@sha256:3975f6cc2861e0c26a205bf119e3f6e2f7980545904fd216f4eb3d717e98b0cd`,
+  `docker.io/library/ternal-kiri-payload@sha256:69a90c767a402f7ba56dd66e309d1c326228331c7057e5df0ab39391b6f115f8`,
   pinned with `imagePullPolicy: Never`; expected config SHA-256 is
-  `648d6a74cf2f4f629e2674fe688b61f001b41fae4267bd88e44e852562b5a78f`.
+  `de322b8b24b7073f95f0739ba87a5c91a22e7e440bb9288ef2d6582bf3f7669f`.
+  A Kiri Pod verified `Never` startup and the API binary hash for this image.
 - Parent verified `/payload/work/ternal-api` SHA-256
   `b9b072261d67948e59f13a4966e4fede8a1776afd78f118b1e5561f4daa82f00` and
   byte identity against the current `cmd`/`internal` sources. Do not treat a

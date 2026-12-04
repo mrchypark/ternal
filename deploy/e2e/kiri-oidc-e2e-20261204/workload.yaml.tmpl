@@ -24,8 +24,8 @@ spec:
         ternal.dev/expected-node-uid: 2386b3db-47b8-4161-a402-853a0fba6fe7
         ternal.dev/review-head: 2a8e0596ab3f899f8241b888053583854ed22886
         ternal.dev/api-binary-sha256: b9b072261d67948e59f13a4966e4fede8a1776afd78f118b1e5561f4daa82f00
-        ternal.dev/expected-image-digest: sha256:3975f6cc2861e0c26a205bf119e3f6e2f7980545904fd216f4eb3d717e98b0cd
-        ternal.dev/expected-image-config-sha256: 648d6a74cf2f4f629e2674fe688b61f001b41fae4267bd88e44e852562b5a78f
+        ternal.dev/expected-image-digest: sha256:69a90c767a402f7ba56dd66e309d1c326228331c7057e5df0ab39391b6f115f8
+        ternal.dev/expected-image-config-sha256: de322b8b24b7073f95f0739ba87a5c91a22e7e440bb9288ef2d6582bf3f7669f
         ternal.dev/caddy-image: docker.io/library/caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
     spec:
       nodeSelector:
@@ -43,7 +43,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: ternal-api
-          image: ternal-kiri-payload@sha256:3975f6cc2861e0c26a205bf119e3f6e2f7980545904fd216f4eb3d717e98b0cd
+          image: docker.io/library/ternal-kiri-payload@sha256:69a90c767a402f7ba56dd66e309d1c326228331c7057e5df0ab39391b6f115f8
           imagePullPolicy: Never
           command: ["/payload/work/ternal-api"]
           env:
@@ -206,8 +206,8 @@ metadata:
     ternal.dev/role: client
   annotations:
     ternal.dev/expected-node-uid: 2386b3db-47b8-4161-a402-853a0fba6fe7
-    ternal.dev/expected-image-digest: sha256:3975f6cc2861e0c26a205bf119e3f6e2f7980545904fd216f4eb3d717e98b0cd
-    ternal.dev/expected-image-config-sha256: 648d6a74cf2f4f629e2674fe688b61f001b41fae4267bd88e44e852562b5a78f
+    ternal.dev/expected-image-digest: sha256:69a90c767a402f7ba56dd66e309d1c326228331c7057e5df0ab39391b6f115f8
+    ternal.dev/expected-image-config-sha256: de322b8b24b7073f95f0739ba87a5c91a22e7e440bb9288ef2d6582bf3f7669f
 spec:
   nodeSelector:
     kubernetes.io/hostname: kiri
@@ -225,7 +225,7 @@ spec:
       type: RuntimeDefault
   containers:
     - name: test-client
-      image: ternal-kiri-payload@sha256:3975f6cc2861e0c26a205bf119e3f6e2f7980545904fd216f4eb3d717e98b0cd
+      image: docker.io/library/ternal-kiri-payload@sha256:69a90c767a402f7ba56dd66e309d1c326228331c7057e5df0ab39391b6f115f8
       imagePullPolicy: Never
       command: ["/bin/sh", "-ec", "exec sleep 1800"]
       env:
