@@ -22,9 +22,9 @@ separately owned issuer, accounts, CA, and service.
   byte identity against the current `cmd`/`internal` sources. Do not treat a
   Docker config ID from another daemon as the registry digest.
 - Caddy is pinned to official Docker Hub OCI index
-  `docker.io/library/caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d`.
-  The digest was read from the official registry manifest response (HTTP 200);
-  it has not been pulled here.
+  `docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0`.
+  The official registry index includes the Linux arm64 manifest, and a Kiri
+  non-root, capability-dropped Pod verified `caddy version` with this image.
 
 ## TLS and network
 

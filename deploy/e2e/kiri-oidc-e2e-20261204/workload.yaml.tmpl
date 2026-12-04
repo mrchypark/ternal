@@ -26,7 +26,7 @@ spec:
         ternal.dev/api-binary-sha256: b9b072261d67948e59f13a4966e4fede8a1776afd78f118b1e5561f4daa82f00
         ternal.dev/expected-image-digest: sha256:69a90c767a402f7ba56dd66e309d1c326228331c7057e5df0ab39391b6f115f8
         ternal.dev/expected-image-config-sha256: de322b8b24b7073f95f0739ba87a5c91a22e7e440bb9288ef2d6582bf3f7669f
-        ternal.dev/caddy-image: docker.io/library/caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+        ternal.dev/caddy-image: docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     spec:
       nodeSelector:
         kubernetes.io/hostname: kiri
@@ -95,7 +95,7 @@ spec:
             - {name: tmp, mountPath: /tmp}
             - {name: oidc-ca, mountPath: /etc/local-ca, readOnly: true}
         - name: tls-proxy
-          image: docker.io/library/caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+          image: docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
           imagePullPolicy: IfNotPresent
           ports:
             - {name: tls, containerPort: 3000, protocol: TCP}
