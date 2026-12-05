@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -18,8 +21,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/mrchypark/rhiza"
+	"github.com/mrchypark/rhiza/pkg/checkpoint"
 	"github.com/mrchypark/rhiza/pkg/recovery"
 	"github.com/thanos-io/objstore"
+	"github.com/thanos-io/objstore/providers/filesystem"
 )
 
 func providerContractSetup(t *testing.T) (context.Context, objstore.Bucket) {
@@ -113,6 +118,229 @@ func providerContractSetup(t *testing.T) (context.Context, objstore.Bucket) {
 	return ctx, bucket
 }
 
+type providerObjectImage struct {
+	Attributes objstore.ObjectAttributes
+	Hash       [32]byte
+}
+
+func providerArchiveImage(t *testing.T, ctx context.Context, bucket objstore.Bucket, prefix string) map[string]providerObjectImage {
+	t.Helper()
+	objects := map[string]providerObjectImage{}
+	err := bucket.Iter(ctx, prefix+"/", func(key string) error {
+		attributes, err := bucket.Attributes(ctx, key)
+		if err != nil {
+			return err
+		}
+		reader, err := bucket.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		hash := sha256.New()
+		_, readErr := io.Copy(hash, reader)
+		closeErr := reader.Close()
+		if readErr != nil {
+			return readErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if attributes.Version == nil {
+			t.Fatal("owned archive object has no provider version")
+		}
+		objects[key] = providerObjectImage{attributes, [32]byte(hash.Sum(nil))}
+		return nil
+	}, objstore.WithRecursiveIter())
+	if err != nil || len(objects) == 0 {
+		t.Fatalf("snapshot owned archive: count=%d error=%v", len(objects), err)
+	}
+	return objects
+}
+
+type providerFileImage struct {
+	Mode     os.FileMode
+	Size     int64
+	Modified int64
+	Hash     [32]byte
+}
+
+func providerDirectoryImage(t *testing.T, root string) map[string]providerFileImage {
+	t.Helper()
+	files := map[string]providerFileImage{}
+	err := filepath.Walk(root, func(name string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		var hash [32]byte
+		if info.Mode().IsRegular() {
+			data, err := os.ReadFile(name)
+			if err != nil {
+				return err
+			}
+			hash = sha256.Sum256(data)
+		} else if !info.IsDir() {
+			t.Fatal("owned recovery fixture contains an unexpected special file")
+		}
+		files[name] = providerFileImage{info.Mode(), info.Size(), info.ModTime().UnixNano(), hash}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("snapshot owned recovery directories: %v", err)
+	}
+	return files
+}
+
+func providerCheckpointHost(ctx context.Context, bucket objstore.Bucket, prefix, work string, root *checkpoint.Checkpoint, hostID, wantName string) (matches bool, err error) {
+	// The SDK exclusively creates download files; stale snapshots must not
+	// leave those filenames behind for the next poll.
+	dir, err := os.MkdirTemp(work, "checkpoint-")
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	manager := checkpoint.NewManager(readOnlyLocalBucket{bucket}, prefix, "", root.ConfigID)
+	files, err := manager.DownloadAndVerifyRootFiles(ctx, root, dir)
+	if err != nil {
+		return false, err
+	}
+	var sqlFile string
+	graph := false
+	for _, file := range files {
+		if file.Role == checkpoint.RoleSQLite {
+			sqlFile = file.Path
+		}
+		graph = graph || file.Role == checkpoint.RoleGraphData
+	}
+	if sqlFile == "" || !graph {
+		return false, errors.New("ordinary SQL checkpoint is missing its SQLite or Graph catalog snapshot")
+	}
+	// Read the downloaded checkpoint itself, not the live DB or its WAL.
+	db, err := sql.Open("sqlite3", (&url.URL{Scheme: "file", Path: sqlFile, RawQuery: "mode=ro&immutable=1"}).String())
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	var name string
+	err = db.QueryRowContext(ctx, "SELECT name FROM hosts WHERE id = ?", hostID).Scan(&name)
+	return err == nil && name == wantName, err
+}
+
+func assertProviderCheckpointHost(t *testing.T, ctx context.Context, bucket objstore.Bucket, config rhiza.Config, hostID, wantName string) {
+	t.Helper()
+	prefix := path.Join(config.ObjStorePrefix, config.ClusterID)
+	archive := recovery.NewManager(readOnlyLocalBucket{bucket}, prefix, 1)
+	defer archive.Close()
+	work := t.TempDir()
+	checkpointCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var lastErr error
+	err := waitUntilReady(checkpointCtx, func() bool {
+		if lastErr = archive.Load(checkpointCtx); lastErr != nil {
+			return false
+		}
+		seal, _, ok := archive.RecoveryBase()
+		if !ok {
+			return false
+		}
+		manager := checkpoint.NewManager(readOnlyLocalBucket{bucket}, prefix, "", seal.ConfigID)
+		root, err := manager.OpenRoot(checkpointCtx, uint64(seal.Index), seal.RootHash)
+		lastErr = err
+		if err != nil {
+			return false
+		}
+		if root.Hash != seal.StateHash {
+			t.Fatal("published checkpoint does not match the certified state hash")
+		}
+		matches, err := providerCheckpointHost(checkpointCtx, bucket, prefix, work, root, hostID, wantName)
+		lastErr = err
+		return err == nil && matches
+	})
+	if err != nil {
+		t.Fatalf("certified checkpoint lacks the updated application host: %v (last read: %v)", err, lastErr)
+	}
+}
+
+func TestProviderCheckpointHostRetriesStaleSnapshot(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	config := rhiza.Config{Local: true, NodeID: "checkpoint-retry", ClusterID: "checkpoint-retry", DataDir: t.TempDir(), ObjStoreProvider: "filesystem", ObjStoreDir: t.TempDir(), ObjStorePrefix: uuid.NewString(), CheckpointInterval: 20 * time.Millisecond}
+	seed, err := openRhiza(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if seed != nil {
+			if err := seed.Close(); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if err := seed.WaitReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.ExecContext(ctx, "CREATE TABLE hosts (id TEXT PRIMARY KEY, name TEXT NOT NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	bucket, err := filesystem.NewBucket(config.ObjStoreDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := bucket.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	var roots []*checkpoint.Checkpoint
+	for _, mutation := range []struct{ name, sql string }{
+		{"stale", "INSERT INTO hosts (id, name) VALUES ('retry-host', ?)"},
+		{"fresh", "UPDATE hosts SET name = ? WHERE id = 'retry-host'"},
+	} {
+		response, err := seed.ExecContext(ctx, mutation.sql, mutation.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var root *checkpoint.Checkpoint
+		var lastErr error
+		err = waitUntilReady(ctx, func() bool {
+			archive, err := recovery.OpenLocalArchive(ctx, readOnlyLocalBucket{bucket}, localNamespace(config))
+			lastErr = err
+			if err != nil || archive.Snapshot() == nil || uint64(archive.Snapshot().Seal.Index) < response.Slot {
+				return false
+			}
+			snapshot := archive.Snapshot()
+			root, lastErr = checkpoint.NewManager(readOnlyLocalBucket{bucket}, localNamespace(config), "", snapshot.Seal.ConfigID).OpenRoot(ctx, uint64(snapshot.Seal.Index), snapshot.PortableRoot)
+			return lastErr == nil
+		})
+		if err != nil {
+			t.Fatalf("publish %s SQL checkpoint: %v (last read: %v)", mutation.name, err, lastErr)
+		}
+		roots = append(roots, root)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	seed = nil
+	work := t.TempDir()
+	attempts := 0
+	err = waitUntilReady(ctx, func() bool {
+		root := roots[min(attempts, 1)]
+		attempts++
+		matches, err := providerCheckpointHost(ctx, bucket, localNamespace(config), work, root, "retry-host", "fresh")
+		if err != nil {
+			t.Fatalf("checkpoint attempt %d: %v", attempts, err)
+		}
+		if attempts == 1 && matches {
+			t.Fatal("stale snapshot unexpectedly contained the fresh SQL value")
+		}
+		if entries, err := os.ReadDir(work); err != nil || len(entries) != 0 {
+			t.Fatalf("checkpoint attempt %d retained downloads: count=%d error=%v", attempts, len(entries), err)
+		}
+		return matches
+	})
+	if err != nil || attempts != 2 {
+		t.Fatalf("stale-to-fresh checkpoint retry: attempts=%d error=%v", attempts, err)
+	}
+}
+
 // TestRhizaProviderContract runs only against an explicitly selected local
 // emulator; an ordinary unit-test run must never discover cloud credentials.
 func TestRhizaProviderContract(t *testing.T) {
@@ -177,6 +405,7 @@ func TestRhizaProviderContract(t *testing.T) {
 
 	// Graceful closes verify persistence and restore, not exact-ACK crash durability.
 	t.Run("ternal-configured-before-ack-graceful-reopen-and-empty-cache-restore", func(t *testing.T) {
+		t.Setenv("TERNAL_DATA_CHECKPOINT_INTERVAL", "20ms")
 		t.Setenv("TERNAL_TRUST_ANCHOR_CONFIGMAP", "provider-contract")
 		t.Setenv("TERNAL_TRUST_ANCHOR_NAMESPACE", "test")
 		record := storageBindingFromEnv()
@@ -224,6 +453,7 @@ func TestRhizaProviderContract(t *testing.T) {
 		}
 		expectedName := "provider-updated"
 		for _, dataDir := range []string{dir, t.TempDir()} {
+			assertProviderCheckpointHost(t, ctx, bucket, config, host.ID, expectedName)
 			if err := current.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -307,6 +537,9 @@ func TestRhizaProviderContract(t *testing.T) {
 		if _, err := seed.ExecContext(ctx, "CREATE TABLE provider_seed (id INTEGER PRIMARY KEY)"); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := seed.ExecContext(ctx, "INSERT INTO provider_seed (id) VALUES (1)"); err != nil {
+			t.Fatal(err)
+		}
 		// The public SDK checkpoints on a timer. Wait for a certified snapshot
 		// through a read-only view before closing the writer, then verify it again
 		// after quiescence before starting either init phase.
@@ -329,37 +562,63 @@ func TestRhizaProviderContract(t *testing.T) {
 		if err != nil || archive.Snapshot() == nil {
 			t.Fatalf("quiescent manual seed lacks a certified checkpoint: %v", err)
 		}
-		archiveBytes := func() map[string]string {
+		assertTrustRefused := func() {
 			t.Helper()
-			objects := map[string]string{}
-			err := bucket.Iter(ctx, localNamespace(config)+"/", func(key string) error {
-				reader, err := bucket.Get(ctx, key)
-				if err != nil {
-					return err
+			valid, rv := anchor.record, anchor.rv
+			defer func() { anchor.record, anchor.rv = valid, rv }()
+			localBefore := providerDirectoryImage(t, root)
+			remoteBefore := providerArchiveImage(t, ctx, bucket, path.Join(config.ObjStorePrefix, config.ClusterID))
+			for _, refusal := range []string{"pending", "wrong-binding"} {
+				anchor.record = valid
+				if refusal == "pending" {
+					epoch := valid.Epoch + 1
+					anchor.record.PendingEpoch, anchor.record.PendingID = &epoch, uuid.NewString()
+				} else {
+					anchor.record.StorageID = "wrong-" + valid.StorageID
 				}
-				hash := sha256.New()
-				_, readErr := io.Copy(hash, reader)
-				closeErr := reader.Close()
-				if readErr != nil {
-					return readErr
+				refused := anchor.record
+				for _, attempt := range []struct {
+					name string
+					run  func() error
+				}{
+					{"preflight", func() error { return LocalPreflightFromEnv(ctx) }},
+					{"restore", func() error { return LocalRestoreFromEnv(ctx) }},
+					{"main", func() error {
+						opened, err := Open(ctx, dataDir)
+						if opened != nil {
+							if closeErr := opened.Close(); closeErr != nil {
+								t.Fatalf("close unexpectedly opened Local store: %v", closeErr)
+							}
+						}
+						return err
+					}},
+				} {
+					wantError := "pending application write"
+					if refusal == "wrong-binding" {
+						wantError = "invalid or mismatched trust anchor"
+					}
+					if err := attempt.run(); err == nil || !strings.Contains(err.Error(), wantError) {
+						t.Fatalf("%s with %s authority: expected trust refusal, got %v", attempt.name, refusal, err)
+					}
+					if !reflect.DeepEqual(localBefore, providerDirectoryImage(t, root)) {
+						t.Fatalf("%s with %s authority mutated the owned DataDir or staging tree", attempt.name, refusal)
+					}
+					if !reflect.DeepEqual(remoteBefore, providerArchiveImage(t, ctx, bucket, path.Join(config.ObjStorePrefix, config.ClusterID))) {
+						t.Fatalf("%s with %s authority mutated archive names, versions or contents", attempt.name, refusal)
+					}
+					if !reflect.DeepEqual(anchor.record, refused) || anchor.rv != rv {
+						t.Fatalf("%s with %s authority mutated the trust record", attempt.name, refusal)
+					}
 				}
-				if closeErr != nil {
-					return closeErr
-				}
-				objects[key] = string(hash.Sum(nil))
-				return nil
-			}, objstore.WithRecursiveIter())
-			if err != nil || len(objects) == 0 {
-				t.Fatalf("snapshot owned archive contents: count=%d error=%v", len(objects), err)
 			}
-			return objects
 		}
-		before := archiveBytes()
+		assertTrustRefused()
+		before := providerArchiveImage(t, ctx, bucket, localNamespace(config))
 		if err := LocalPreflightFromEnv(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(before, archiveBytes()) {
-			t.Fatal("read-only preflight mutated archive object contents or names")
+		if !reflect.DeepEqual(before, providerArchiveImage(t, ctx, bucket, localNamespace(config))) {
+			t.Fatal("read-only preflight mutated archive object versions, contents or names")
 		}
 		if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
 			t.Fatalf("preflight touched main DataDir: %v", err)
@@ -398,14 +657,23 @@ func TestRhizaProviderContract(t *testing.T) {
 				}
 			}
 		})
+		var seedID int64
+		if err := current.db.QueryRowContext(ctx, "SELECT id FROM provider_seed").Scan(&seedID); err != nil || seedID != 1 {
+			t.Fatalf("valid authority did not recover original SQL row: id=%d error=%v", seedID, err)
+		}
 		host, err := current.CreateHost(ctx, NewHost{Name: "local-provider-host", EndpointID: strings.Repeat("c", 64), SSHUser: "ops", SSHPort: 2222}, "provider-contract")
 		if err != nil {
+			t.Fatal(err)
+		}
+		updatedName := "local-provider-updated"
+		if err := current.UpdateHost(ctx, host.ID, NewHost{Name: updatedName, EndpointID: host.EndpointID, SSHUser: "ops", SSHPort: 2222}, "provider-contract"); err != nil {
 			t.Fatal(err)
 		}
 		if err := current.Close(); err != nil {
 			t.Fatal(err)
 		}
 		current = nil
+		assertTrustRefused()
 		// An app-container restart does not rerun init. Keep the identical
 		// receipt while the same writer's archived history has advanced.
 		if after, err := os.ReadFile(receiptPath); err != nil || !bytes.Equal(receipt, after) {
@@ -415,7 +683,7 @@ func TestRhizaProviderContract(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := current.GetHost(ctx, host.ID); err != nil || got == nil || got.Name != host.Name {
+		if got, err := current.GetHost(ctx, host.ID); err != nil || got == nil || got.Name != updatedName {
 			t.Fatalf("same-receipt restart lost host: %#v %v", got, err)
 		}
 		if err := current.Close(); err != nil {
@@ -437,11 +705,14 @@ func TestRhizaProviderContract(t *testing.T) {
 		if err := current.Ready(ctx); err != nil {
 			t.Fatalf("main was not ready after init restored a fresh DataDir: %v", err)
 		}
-		if got, err := current.GetHost(ctx, host.ID); err != nil || got == nil || got.Name != host.Name {
+		if got, err := current.GetHost(ctx, host.ID); err != nil || got == nil || got.Name != updatedName {
 			t.Fatalf("init restore after total loss lost host: %#v %v", got, err)
 		}
 		if err := current.DeleteHost(ctx, host.ID, "provider-contract"); err != nil {
 			t.Fatal(err)
+		}
+		if got, err := current.GetHost(ctx, host.ID); err != nil || got != nil {
+			t.Fatalf("deleted Local host = %#v, error=%v", got, err)
 		}
 	})
 }

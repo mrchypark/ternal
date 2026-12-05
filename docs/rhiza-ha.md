@@ -2,7 +2,7 @@
 
 ## Supported runtime
 
-Ternal uses Rhiza v0.27.7 and Go 1.27.4. `data.mode=ha` runs exactly three
+Ternal uses Rhiza v0.28.0 and Go 1.27.4. `data.mode=ha` runs exactly three
 embedded voters with `emptyDir` and a shared object store. It does not create a
 PVC. `before-ack` is required, so a successful write acknowledgement depends
 on archive persistence.
@@ -22,6 +22,14 @@ rejected; do not stamp it with new metadata. Export application data through a
 verified old runtime, then import it into a fresh cluster if migration is
 required.
 
+SQL policy 7 is not a native catalog version. Ternal's ordinary SQL-only SDK
+path also opens the LatticeDB backing catalog. Rhiza v0.28.0 uses LatticeDB Go
+v0.17.0. Its new native catalogs are rejected by the upstream v0.16.1 runtime.
+This does not establish SQL-row corruption or the exact rewrite point
+of an existing Ternal DataDir. Qualification must use a fresh DataDir and new
+object-store prefix, not implicitly convert user state. Restarting an older
+binary against new-SDK-written state is not a supported rollback.
+
 The embedded SDK path supports S3, GCS, and Azure Blob configuration. Local
 provider contract tests do not prove production cloud IAM, abrupt power-loss
 durability, or a live three-voter recovery.
@@ -34,9 +42,9 @@ recovery. Unknown holder, trust, or archive continuity is a stop condition.
 
 ## Operator is unavailable
 
-Rhiza v0.27.7 provides a managed v1alpha2 Operator contract, but this chart
+Rhiza v0.28.0 provides a managed v1alpha2 Operator contract, but this chart
 does not render that contract. The historical v0.20-era Operator path is not
-qualified with the embedded v0.27.7 SDK, so `operator.enabled=true` fails at render time.
+qualified with the embedded v0.28.0 SDK, so `operator.enabled=true` fails at render time.
 This is a fail-closed qualification boundary, not a claim that every legacy
 handler call is broken. The legacy image pin remains inert chart data.
 
