@@ -1,0 +1,50 @@
+# Owner substitutes the verified app Pod IPv4 callback URL.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ternal-kiri-chaos-relay-20261203
+  namespace: ternal-kiri-chaos-20261203
+  labels:
+    ternal.dev/run-id: kiri-chaos-20261203
+    ternal.dev/role: relay
+  annotations:
+    ternal.dev/expected-node-uid: 2386b3db-47b8-4161-a402-853a0fba6fe7
+    ternal.dev/image-config-sha256: 6e9acdce6d377e6bc96088395b08d923d689750db0e395258324365ad62a1aa3
+    ternal.dev/image-manifest-sha256: d8ce1e53485d12c62015ba5914f0d7f6d47eaee1876420c12c05fbaed618a0af
+spec:
+  nodeName: kiri
+  securityContext:
+    fsGroup: 65532
+  automountServiceAccountToken: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  restartPolicy: Never
+  activeDeadlineSeconds: 1800
+  containers:
+    - name: relay
+      image: ternal-kiri-payload@sha256:d8ce1e53485d12c62015ba5914f0d7f6d47eaee1876420c12c05fbaed618a0af
+      imagePullPolicy: Never
+      command: ["/bin/sh", "-ec"]
+      args:
+        - |
+          printf '%s\n' 'enable_relay = true' 'http_bind_addr = "[::]:3340"' 'enable_quic_addr_discovery = false' 'access.http.url = "http://__APP_POD_IPV4__:24382/internal/iroh-relay/access"' > /config/relay.toml
+          exec /payload/fixture/iroh-relay --config-path /config/relay.toml
+      env:
+        - {name: IROH_RELAY_HTTP_BEARER_TOKEN, value: isolated-test-only-relay-secret-32-bytes}
+      ports:
+        - {name: relay, containerPort: 3340, protocol: TCP}
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        privileged: false
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        limits: {cpu: "500m", memory: "256Mi"}
+      volumeMounts:
+        - {name: relay-config, mountPath: /config}
+  volumes:
+    - name: relay-config
+      emptyDir: {sizeLimit: "1Mi"}

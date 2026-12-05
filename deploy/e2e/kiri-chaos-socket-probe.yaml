@@ -1,0 +1,45 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kiri-containerd-socket-stat-20261203
+  namespace: ternal-kiri-chaos-20261203
+  labels:
+    app.kubernetes.io/part-of: ternal-e2e
+    ternal.dev/run-id: kiri-chaos-20261203
+    ternal.dev/role: socket-probe
+spec:
+  nodeName: kiri
+  restartPolicy: Never
+  activeDeadlineSeconds: 60
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: stat
+      image: docker.io/library/busybox@sha256:bd44eb136a95dcc8dc58995e43abc40a413f2e8e3d4a2aae6bccbe94686acb05
+      imagePullPolicy: IfNotPresent
+      command: ["/bin/sh", "-c", "test -S /socket/containerd.sock"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: 10m
+          memory: 8Mi
+        limits:
+          cpu: 50m
+          memory: 16Mi
+      volumeMounts:
+        - name: containerd-socket
+          mountPath: /socket/containerd.sock
+          readOnly: true
+  volumes:
+    - name: containerd-socket
+      hostPath:
+        path: /run/k3s/containerd/containerd.sock
+        type: Socket

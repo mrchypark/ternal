@@ -5,7 +5,7 @@ exec 3>&2
 usage() { printf '%s\n' 'usage: object-store-contract.sh [--plan] s3|gcs|azure' '       object-store-contract.sh --check-fixture LOG seed|verify VERSION false|true' >&2; exit 2; }
 fixture_passed() {
   [ -f "$1" ] && [ -r "$1" ] || return 1
-  case "$2:$3:$4" in seed:v0.21.2:false|verify:v0.27.4:false|verify:v0.27.4:true) ;; *) return 1 ;; esac
+  case "$2:$3:$4" in seed:v0.21.2:false|verify:v0.28.0:false|verify:v0.28.0:true) ;; *) return 1 ;; esac
   passes=$(grep -Ec '^--- PASS: TestRhizaUpgradeFixture \([0-9]+([.][0-9]+)?s\)$' "$1" || true)
   [ "$passes" = 1 ] || return 1
   if grep -Eq '^--- (SKIP|FAIL): TestRhizaUpgradeFixture([ /]|$)|no tests to run' "$1"; then return 1; fi
@@ -42,22 +42,27 @@ fi
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
 GO=${GO:-$(GOTOOLCHAIN=go1.27.4 go env GOROOT)/bin/go}
 [ "$("$GO" version | cut -d ' ' -f 3)" = go1.27.4 ] || { printf '%s\n' 'Go 1.27.4 is required' >&2; exit 1; }
-release_json=$(GOWORK=off "$GO" mod download -json github.com/mrchypark/rhiza@v0.27.4)
+release_json=$(GOWORK=off "$GO" mod download -json github.com/mrchypark/rhiza@v0.28.0)
 printf '%s\n' "$release_json" | jq -e \
   '.Path == "github.com/mrchypark/rhiza" and
-   .Version == "v0.27.4" and
-   .Sum == "h1:Ahu7+37UsIPRWIIb8kqkPnLeM42SS/1SG7C3ewFuJHw=" and
-   .GoModSum == "h1:Xj44Kx/DKbSSMegwSLElrY4Lyho4kq2hmFLN8mk4jS4="' >/dev/null
+   .Version == "v0.28.0" and
+   .Sum == "h1:orVRyyN1O2XMvkqmaCRmXZEnLRyoSCVE94DXlkLKRdo=" and
+   .GoModSum == "h1:USsyKNozfdR8dvhkyBMtndjy7zZKSfeBgzoouAvw5lY="' >/dev/null
 modcache=$("$GO" env GOMODCACHE)
 gocache=$("$GO" env GOCACHE)
 owner="tc-$provider-$$-$(date +%s)"
 name=$owner
+proxy="$owner-proxy"
+proxy_image=docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 network=$owner
 umask 077
 work=$(mktemp -d "${TMPDIR:-/tmp}/ternal-provider-$provider.XXXXXX")
 work=$(CDPATH='' cd -- "$work" && pwd -P)
 mkdir "$work/home" "$work/tmp"
 container_owned=0
+container_absent_before=0
+proxy_owned=0
+proxy_absent_before=0
 network_owned=0
 network_attempted=0
 network_absent_before=0
@@ -73,20 +78,28 @@ cleanup() {
   set +e
   failed=0
   if [ "$engine" = docker ]; then
-    ids=$(docker ps -aq --filter "name=^/$name$") || failed=1
-    if [ -n "$ids" ]; then
-      label=$(docker inspect --format '{{index .Config.Labels "ternal.contract.owner"}}' "$name")
-      if [ "$label" = "$owner" ] && [ "$container_owned" -eq 1 ]; then
-        if [ "$original" -ne 0 ]; then docker logs "$name" > "$work/emulator.log" 2>&1; fi
-        docker rm --force "$name" >/dev/null || failed=1
-      else failed=1; fi
-    fi
-    ids=$(docker ps -aq --filter "name=^/$name$") || failed=1
-    [ -z "$ids" ] || failed=1
+    for resource in "$proxy" "$name"; do
+      if [ "$resource" = "$proxy" ]; then owned=$proxy_owned; absent=$proxy_absent_before; role=proxy
+      else owned=$container_owned; absent=$container_absent_before; role=emulator; fi
+      ids=$(docker ps -aq --filter "name=^/$resource$") || failed=1
+      if [ -n "$ids" ]; then
+        label=$(docker inspect --format '{{index .Config.Labels "ternal.contract.owner"}}' "$resource")
+        if [ "$label" = "$owner" ] && [ "$owned" -eq 1 ] && [ "$absent" -eq 1 ]; then
+          docker inspect --format '{{json .State}}' "$resource" > "$work/$role-state.log" || failed=1
+          docker inspect --format '{{json .NetworkSettings.Ports}}' "$resource" > "$work/$role-ports.log" || failed=1
+          docker inspect --format '{{json .Mounts}}' "$resource" > "$work/$role-mounts.log" || failed=1
+          docker inspect --format '{{json .HostConfig.Tmpfs}}' "$resource" > "$work/$role-tmpfs.log" || failed=1
+          docker logs "$resource" > "$work/$role.log" 2>&1 || failed=1
+          docker rm --force "$resource" >/dev/null || failed=1
+        else failed=1; fi
+      fi
+      ids=$(docker ps -aq --filter "name=^/$resource$") || failed=1
+      [ -z "$ids" ] || failed=1
+    done
     ids=$(docker network ls -q --filter "name=^$network$") || failed=1
     if [ -n "$ids" ]; then
       label=$(docker network inspect --format '{{index .Labels "ternal.contract.owner"}}' "$network")
-      if [ "$label" = "$owner" ] && [ "$network_owned" -eq 1 ]; then docker network rm "$network" >/dev/null || failed=1; else failed=1; fi
+      if [ "$label" = "$owner" ] && [ "$network_owned" -eq 1 ] && [ "$network_absent_before" -eq 1 ]; then docker network rm "$network" >/dev/null || failed=1; else failed=1; fi
     fi
     ids=$(docker network ls -q --filter "name=^$network$") || failed=1
     [ -z "$ids" ] || failed=1
@@ -119,6 +132,7 @@ cleanup() {
   if [ "$original" -ne 0 ] || [ "$failed" -ne 0 ]; then
     diagnostics=$(mktemp -d "${TMPDIR:-/tmp}/ternal-provider-diagnostics-$provider.XXXXXX")
     printf 'owner=%s\ncontainer=%s\nnetwork=%s\nimage=%s\ncleanup_failed=%s\n' "$owner" "$name" "$network" "$image" "$failed" > "$diagnostics/run.txt"
+    if [ "$engine" = docker ]; then printf 'proxy=%s\nproxy_image=%s\n' "$proxy" "$proxy_image" >> "$diagnostics/run.txt"; fi
     for file in "$work"/*.jsonl "$work"/*.stderr "$work"/*-build.txt "$work"/*.log; do
       [ -f "$file" ] || continue
       tail -c 262144 "$file" > "$diagnostics/$(basename "$file")"
@@ -137,16 +151,77 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
 if [ "$engine" = docker ]; then
-  [ -z "$(docker ps -aq --filter "name=^/$name$")" ]
-  [ -z "$(docker network ls -q --filter "name=^$network$")" ]
-  docker network create --internal --label "ternal.contract.owner=$owner" "$network" >/dev/null
+  ids=$(docker ps -aq --filter "name=^/$name$")
+  [ -z "$ids" ]
+  container_absent_before=1
+  ids=$(docker ps -aq --filter "name=^/$proxy$")
+  [ -z "$ids" ]
+  proxy_absent_before=1
+  ids=$(docker network ls -q --filter "name=^$network$")
+  [ -z "$ids" ]
+  network_absent_before=1
   network_owned=1
+  docker network create --internal --label "ternal.contract.owner=$owner" "$network" >/dev/null
   container_owned=1
   docker run --detach --name "$name" --network "$network" --platform "linux/$arch" \
     --user 1001:0 --cap-drop ALL --label "ternal.contract.owner=$owner" \
-    --publish "127.0.0.1::$port" "$image" > "$work/container-id"
-  mapping=$(docker port "$name" "$port/tcp")
-  hostport=${mapping##*:}
+    --env HTTP_PROXY= --env HTTPS_PROXY= --env ALL_PROXY= \
+    --env http_proxy= --env https_proxy= --env all_proxy= --env 'NO_PROXY=*' --env 'no_proxy=*' \
+    "$image" > "$work/container-id"
+  running=$(docker inspect --format '{{.State.Running}}' "$name")
+  [ "$running" = true ]
+  emulator_ip=$(docker inspect --format "{{(index .NetworkSettings.Networks \"$network\").IPAddress}}" "$name")
+  jq -en --arg ip "$emulator_ip" '
+    ($ip | test("[^0-9.]") | not) and
+    ($ip | split(".") | length == 4 and all(.[]; test("^[0-9]{1,3}$") and tonumber <= 255)) and
+    ($ip | split(".") | map(tonumber) | .[0] == 10 or (.[0] == 172 and .[1] >= 16 and .[1] <= 31) or (.[0] == 192 and .[1] == 168))' >/dev/null
+  cat > "$work/Caddyfile" <<EOF
+{
+  admin off
+  auto_https off
+  persist_config off
+}
+http://:8080 {
+  log {
+    output discard
+  }
+  reverse_proxy http://$emulator_ip:$port {
+    transport http {
+      compression off
+    }
+  }
+}
+EOF
+  chmod 0444 "$work/Caddyfile"
+  # An internal-only emulator cannot publish a host port; expose only this fixed HTTP hop.
+  proxy_owned=1
+  docker run --detach --name "$proxy" --network bridge --platform "linux/$arch" \
+    --user 1001:0 --cap-drop ALL --security-opt no-new-privileges --read-only \
+    --label "ternal.contract.owner=$owner" --publish 127.0.0.1::8080 \
+    --env HTTP_PROXY= --env HTTPS_PROXY= --env ALL_PROXY= \
+    --env http_proxy= --env https_proxy= --env all_proxy= --env 'NO_PROXY=*' --env 'no_proxy=*' \
+    --tmpfs /data:rw,noexec,nosuid,size=1m,uid=1001,gid=0,mode=0700 \
+    --tmpfs /config:rw,noexec,nosuid,size=1m,uid=1001,gid=0,mode=0700 \
+    --tmpfs /tmp:rw,noexec,nosuid,size=1m,uid=1001,gid=0,mode=0700 \
+    --mount "type=bind,src=$work/Caddyfile,dst=/etc/caddy/Caddyfile,readonly" \
+    --entrypoint /usr/bin/caddy "$proxy_image" run --config /etc/caddy/Caddyfile --adapter caddyfile > "$work/proxy-id"
+  docker network connect "$network" "$proxy"
+  running=$(docker inspect --format '{{.State.Running}}' "$proxy")
+  [ "$running" = true ]
+  mounts=$(docker inspect --format '{{json .Mounts}}' "$proxy")
+  printf '%s\n' "$mounts" | jq -e --arg config "$work/Caddyfile" '
+    all(.[]; .Type != "volume") and
+    any(.[]; .Source == $config and .Destination == "/etc/caddy/Caddyfile" and .Type == "bind" and .RW == false)' >/dev/null
+  tmpfs=$(docker inspect --format '{{json .HostConfig.Tmpfs}}' "$proxy")
+  printf '%s\n' "$tmpfs" | jq -e '. == {
+    "/data": "rw,noexec,nosuid,size=1m,uid=1001,gid=0,mode=0700",
+    "/config": "rw,noexec,nosuid,size=1m,uid=1001,gid=0,mode=0700",
+    "/tmp": "rw,noexec,nosuid,size=1m,uid=1001,gid=0,mode=0700"
+  }' >/dev/null
+  mapping=$(docker port "$proxy" 8080/tcp)
+  case "$mapping" in 127.0.0.1:*) hostport=${mapping#127.0.0.1:} ;; *) exit 1 ;; esac
+  case "$hostport" in ''|*[!0-9]*) exit 1 ;; esac
+  [ "$hostport" -ge 1 ] && [ "$hostport" -le 65535 ]
 else
   all=$(container network list --format json)
   printf '%s' "$all" | jq -e --arg n "$network" '[.[]|select(.id==$n)]|length==0' >/dev/null
@@ -164,15 +239,15 @@ endpoint="http://127.0.0.1:$hostport"
 bucket="ternal-contract-$owner"
 attempt=0
 while [ "$attempt" -lt 30 ]; do
-  if curl --fail --silent --show-error --max-time 2 "$endpoint/health" > "$work/health.json" 2>/dev/null; then break; fi
+  if curl --noproxy '*' --fail --silent --show-error --max-time 2 "$endpoint/health" > "$work/health.json" 2>/dev/null; then break; fi
   attempt=$((attempt + 1))
   sleep 1
 done
-curl --fail --silent --show-error --max-time 2 "$endpoint/health" > "$work/health.json"
+curl --noproxy '*' --fail --silent --show-error --max-time 2 "$endpoint/health" > "$work/health.json"
 case "$provider" in
-  s3) curl --fail --silent --show-error --max-time 5 -X PUT "$endpoint/$bucket" > "$work/provision.json" ;;
-  gcs) curl --fail --silent --show-error --max-time 5 -H 'Content-Type: application/json' --data "{\"name\":\"$bucket\"}" "$endpoint/storage/v1/b?project=ternal-contract" > "$work/provision.json" ;;
-  azure) curl --fail --silent --show-error --max-time 5 -X PUT -H 'x-ms-version: 2023-11-03' "$endpoint/devstoreaccount1/$bucket?restype=container" > "$work/provision.json" ;;
+  s3) curl --noproxy '*' --fail --silent --show-error --max-time 5 -X PUT "$endpoint/$bucket" > "$work/provision.json" ;;
+  gcs) curl --noproxy '*' --fail --silent --show-error --max-time 5 -H 'Content-Type: application/json' --data "{\"name\":\"$bucket\"}" "$endpoint/storage/v1/b?project=ternal-contract" > "$work/provision.json" ;;
+  azure) curl --noproxy '*' --fail --silent --show-error --max-time 5 -X PUT -H 'x-ms-version: 2023-11-03' "$endpoint/devstoreaccount1/$bucket?restype=container" > "$work/provision.json" ;;
 esac
 
 go_env() {
@@ -202,7 +277,7 @@ go_env "$GO" version -m "$work/old.test" > "$work/old-build.txt"
 go_env "$GO" version -m "$work/new.test" > "$work/new-build.txt"
 grep -F 'go1.27.4' "$work/old-build.txt" "$work/new-build.txt"
 grep -Fx "$(printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.21.2\th1:q1bAEo2pHpm7dBpSEGWZ4VjbQk++dtB62sB8BKu7dn0=')" "$work/old-build.txt"
-grep -Fx "$(printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.27.4\th1:Ahu7+37UsIPRWIIb8kqkPnLeM42SS/1SG7C3ewFuJHw=')" "$work/new-build.txt"
+grep -Fx "$(printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.28.0\th1:orVRyyN1O2XMvkqmaCRmXZEnLRyoSCVE94DXlkLKRdo=')" "$work/new-build.txt"
 for mode in warm cold; do
   mkdir "$work/$mode"
   prefix="upgrade/$owner/$mode"
@@ -211,10 +286,10 @@ for mode in warm cold; do
   fixture_passed "$work/$mode-old.log" seed v0.21.2 false
   cold=0
   [ "$mode" != cold ] || cold=1
-  test_env env TERNAL_UPGRADE_PHASE=verify TERNAL_UPGRADE_EXPECTED_VERSION=v0.27.4 TERNAL_UPGRADE_ROOT="$work/$mode" TERNAL_UPGRADE_PREFIX="$prefix" TERNAL_UPGRADE_COLD="$cold" \
+  test_env env TERNAL_UPGRADE_PHASE=verify TERNAL_UPGRADE_EXPECTED_VERSION=v0.28.0 TERNAL_UPGRADE_ROOT="$work/$mode" TERNAL_UPGRADE_PREFIX="$prefix" TERNAL_UPGRADE_COLD="$cold" \
     "$work/new.test" -test.v -test.timeout=4m -test.run '^TestRhizaUpgradeFixture$' > "$work/$mode-new.log" 2>&1
   cold_bool=false
   [ "$cold" -ne 1 ] || cold_bool=true
-  fixture_passed "$work/$mode-new.log" verify v0.27.4 "$cold_bool"
-  printf 'provider=%s upgrade=v0.21.2-to-v0.27.4 mode=%s PASS\n' "$provider" "$mode"
+  fixture_passed "$work/$mode-new.log" verify v0.28.0 "$cold_bool"
+  printf 'provider=%s upgrade=v0.21.2-to-v0.28.0 mode=%s PASS\n' "$provider" "$mode"
 done

@@ -43,8 +43,10 @@ test -d "$source_dir" || { echo "source archive did not contain expected directo
 verify_sha256 "$PIGEONS_CARGO_LOCK_SHA256" "$source_dir/Cargo.lock"
 cargo fmt --all --manifest-path "$source_dir/Cargo.toml" -- --check
 CARGO_TARGET_DIR="$target_dir" cargo test --locked --manifest-path "$source_dir/Cargo.toml"
-CARGO_TARGET_DIR="$target_dir" cargo build --locked --release --manifest-path "$source_dir/Cargo.toml"
+bridge_dir="$script_dir/../../transport/bridge"
+CARGO_TARGET_DIR="$target_dir" cargo test --locked --manifest-path "$bridge_dir/Cargo.toml"
+CARGO_TARGET_DIR="$target_dir" cargo build --locked --release --manifest-path "$bridge_dir/Cargo.toml"
 mkdir -p "$(dirname "$output")"
-cp "$target_dir/release/pigeons" "$output"
+cp "$target_dir/release/ternal-transport" "$output"
 chmod 755 "$output"
 printf 'built\t%s\tplatform=%s\tpigeons=%s\tcommit=%s\n' "$output" "$platform" "$PIGEONS_VERSION" "$PIGEONS_COMMIT"

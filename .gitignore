@@ -1,4 +1,5 @@
 /target/
+/transport/bridge/target/
 /dist/
 /ternal-api
 /ternalctl

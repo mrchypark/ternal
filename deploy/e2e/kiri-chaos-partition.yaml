@@ -1,0 +1,26 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: ternal-app-relay-partition-30s
+  namespace: ternal-kiri-chaos-20261203
+  labels:
+    ternal.dev/run-id: kiri-chaos-20261203
+spec:
+  action: partition
+  mode: all
+  duration: 30s
+  direction: both
+  selector:
+    namespaces:
+      - ternal-kiri-chaos-20261203
+    labelSelectors:
+      ternal.dev/role: app
+      ternal.dev/run-id: kiri-chaos-20261203
+  target:
+    mode: all
+    selector:
+      namespaces:
+        - ternal-kiri-chaos-20261203
+      labelSelectors:
+        ternal.dev/role: relay
+        ternal.dev/run-id: kiri-chaos-20261203

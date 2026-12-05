@@ -80,6 +80,57 @@ func TestProxyRequiresExplicitRoute(t *testing.T) {
 	}
 }
 
+func TestTransportIdentityUsesRequestedDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows ACL verification is not implemented")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "pigeons_ed25519"), []byte("feinwktkfeinwktkfeinwktkfeinwktkfeinwktkfeinwktkfeiy"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id, err := transportIdentity([]string{"--key-dir", dir})
+	if err != nil || id != "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61" {
+		t.Fatalf("id=%s err=%v", id, err)
+	}
+	if _, err := transportIdentity([]string{"--key-dir"}); err == nil {
+		t.Fatal("missing key dir accepted")
+	}
+}
+
+func TestTransportProxyUsesProvisionedIdentity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows ACL verification is not implemented")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	log := filepath.Join(t.TempDir(), "args")
+	t.Setenv("TRANSPORT_TEST_ARGS", log)
+	bin := filepath.Join(t.TempDir(), "transport")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$TRANSPORT_TEST_ARGS\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TERNAL_TRANSPORT_BIN", bin)
+	endpoint := strings.Repeat("a", 64)
+	if err := transportProxy(endpoint, nil); err == nil {
+		t.Fatal("missing route accepted")
+	}
+	if err := transportProxy(endpoint, []string{"--relay-url", "https://relay.example"}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := transportIdentity(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "fly\n" + endpoint + "\n--key-dir\n" + filepath.Join(home, ".ssh") + "\n--expected-id\n" + id + "\n--relay-url\nhttps://relay.example\n"
+	if string(got) != want {
+		t.Fatalf("args = %q, want %q", got, want)
+	}
+}
+
 func TestProxyUsesGrantedHomeIdentityForEndpointAndFly(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake pigeons uses the repository's POSIX shell test convention")
@@ -89,6 +140,12 @@ func TestProxyUsesGrantedHomeIdentityForEndpointAndFly(t *testing.T) {
 	if err := os.MkdirAll(home, 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(keyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keyDir, "pigeons_ed25519"), []byte("feinwktkfeinwktkfeinwktkfeinwktkfeinwktkfeinwktkfeiy"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("TERNAL_CONFIG_DIR", t.TempDir())
 	t.Setenv("TERNAL_SESSION_COOKIE", "")
@@ -96,7 +153,7 @@ func TestProxyUsesGrantedHomeIdentityForEndpointAndFly(t *testing.T) {
 
 	logPath := filepath.Join(t.TempDir(), "pigeons-args")
 	pigeonsPath := filepath.Join(t.TempDir(), "pigeons")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$PIGEONS_ARGS_LOG\"\nprintf '%s\\n' -- >> \"$PIGEONS_ARGS_LOG\"\nif [ \"$1\" = endpoint-id ]; then mkdir -p \"$3\"; printf '%s\\n' '" + strings.Repeat("a", 64) + "'; fi\n"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$PIGEONS_ARGS_LOG\"\nprintf '%s\\n' -- >> \"$PIGEONS_ARGS_LOG\"\n"
 	if err := os.WriteFile(pigeonsPath, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +162,7 @@ func TestProxyUsesGrantedHomeIdentityForEndpointAndFly(t *testing.T) {
 	t.Setenv("TERNAL_DEV_HEADERS", "1")
 
 	endpointID := strings.Repeat("a", 64)
+	clientID := "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61"
 	var calls []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -138,7 +196,7 @@ func TestProxyUsesGrantedHomeIdentityForEndpointAndFly(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&grant); err != nil {
 				t.Error(err)
 			}
-			if grant.ClientEndpointID != endpointID || grant.SSHUser != "ops" || grant.TTL != 300 {
+			if grant.ClientEndpointID != clientID || grant.SSHUser != "ops" || grant.TTL != 300 {
 				t.Errorf("grant = %#v", grant)
 			}
 			_, _ = w.Write([]byte(`{}`))
@@ -157,7 +215,7 @@ func TestProxyUsesGrantedHomeIdentityForEndpointAndFly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "endpoint-id\n--key-dir\n" + keyDir + "\n--\nfly\n--stdio\n" + endpointID + "\n--key-dir\n" + keyDir + "\n--relay-url\nhttps://relay.example\n--\n"
+	want := "fly\n" + endpointID + "\n--key-dir\n" + keyDir + "\n--expected-id\n" + clientID + "\n--relay-url\nhttps://relay.example\n--\n"
 	if string(got) != want {
 		t.Fatalf("pigeons argv = %q, want %q", got, want)
 	}
