@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/google/uuid"
@@ -224,7 +227,188 @@ func providerCheckpointHost(ctx context.Context, bucket objstore.Bucket, prefix,
 	return err == nil && name == wantName, err
 }
 
-func assertProviderCheckpointHost(t *testing.T, ctx context.Context, bucket objstore.Bucket, config rhiza.Config, hostID, wantName string) {
+type providerPublisherDiagnostic struct {
+	Status, Purpose, ConfigHash, OwnerHash string
+	VersionHash, NextVersionHash           string
+	VersionKind, NextVersionKind           int
+	Generation, ReservedIndex, BoundIndex  uint64
+	ObservedAtMS, LeaseUntilMS, TimeLeftMS int64
+}
+
+func providerDiagnosticHash(value string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(value)))
+}
+
+func providerPublisherPurpose(value string) string {
+	switch value {
+	case "publisher", "generation", "maintenance":
+		return value
+	default:
+		return "unrecognized"
+	}
+}
+
+func readProviderPublisherDiagnostic(ctx context.Context, bucket objstore.Bucket, prefix string) providerPublisherDiagnostic {
+	diagnostic := providerPublisherDiagnostic{Status: "attributes-before-error", VersionKind: -1, NextVersionKind: -1}
+	key := path.Join(prefix, "checkpoint/PUBLISHER")
+	before, err := bucket.Attributes(ctx, key)
+	if err != nil {
+		if bucket.IsObjNotFoundErr(err) {
+			diagnostic.Status = "absent"
+		}
+		return diagnostic
+	}
+	if before.Version != nil {
+		diagnostic.VersionKind = int(before.Version.Type)
+		diagnostic.VersionHash = providerDiagnosticHash(fmt.Sprintf("%d:%s", before.Version.Type, before.Version.Value))
+	}
+	reader, err := bucket.Get(ctx, key)
+	if err != nil {
+		diagnostic.Status = "get-error"
+		return diagnostic
+	}
+	const limit = 8 << 10
+	data, readErr := io.ReadAll(io.LimitReader(reader, limit+1))
+	closeErr := reader.Close()
+	after, attributesErr := bucket.Attributes(ctx, key)
+	if attributesErr != nil {
+		diagnostic.Status = "attributes-after-error"
+		return diagnostic
+	}
+	if after.Version != nil {
+		diagnostic.NextVersionKind = int(after.Version.Type)
+		diagnostic.NextVersionHash = providerDiagnosticHash(fmt.Sprintf("%d:%s", after.Version.Type, after.Version.Value))
+	}
+	if before.Version == nil || after.Version == nil {
+		diagnostic.Status = "version-unavailable"
+		return diagnostic
+	}
+	if !reflect.DeepEqual(before, after) {
+		diagnostic.Status = "version-or-attributes-changed"
+		return diagnostic
+	}
+	if readErr != nil || closeErr != nil {
+		diagnostic.Status = "read-or-close-error"
+		return diagnostic
+	}
+	if len(data) > limit {
+		diagnostic.Status = "oversized"
+		return diagnostic
+	}
+	var claim checkpoint.PublisherClaim
+	if json.Unmarshal(data, &claim) != nil {
+		diagnostic.Status = "malformed"
+		return diagnostic
+	}
+	diagnostic.Status = "stable"
+	diagnostic.Purpose = providerPublisherPurpose(claim.Purpose)
+	diagnostic.ConfigHash = providerDiagnosticHash(fmt.Sprint(claim.ConfigID))
+	diagnostic.OwnerHash = providerDiagnosticHash(claim.OwnerID)
+	diagnostic.Generation, diagnostic.ReservedIndex, diagnostic.BoundIndex = claim.Generation, claim.ReservedIndex, claim.BoundIndex
+	diagnostic.ObservedAtMS, diagnostic.LeaseUntilMS = time.Now().UnixMilli(), claim.LeaseUntilMS
+	diagnostic.TimeLeftMS = claim.LeaseUntilMS - diagnostic.ObservedAtMS
+	return diagnostic
+}
+
+func providerPublisherObservation(label string, event checkpoint.PublisherBusyObservation) string {
+	phase := "unrecognized"
+	switch event.Source {
+	case "publisher_claim_active", "publisher_claim_conditional_exhausted", "generation_claim_active", "generation_claim_conditional_exhausted", "acquire_upload_ack", "acquire_confirmed", "renew_confirmed", "release_error", "release_fenced", "release_upload_ack":
+		phase = event.Source
+	}
+	return fmt.Sprintf("publisher observer %s: phase=%s purpose=%s generation=%d reserved=%d bound=%d time_left_ms=%d observed_at_ms=%d owner_hash=%s owner_truncated=%t namespace_hash=%x version_hash=%x version_present=%t", label, phase, providerPublisherPurpose(event.Purpose), event.Generation, event.ReservedIndex, event.BoundIndex, event.LeaseRemainingMillis, event.ObservedAtMillis, providerDiagnosticHash(event.OwnerID), event.OwnerIDTruncated, event.NamespaceDigest, event.VersionDigest, event.VersionPresent)
+}
+
+type providerDiagnosticBucket struct {
+	objstore.Bucket
+	changeVersion bool
+	getErr        error
+	readErr       error
+	attributes    int
+}
+
+func (b *providerDiagnosticBucket) Attributes(ctx context.Context, name string) (objstore.ObjectAttributes, error) {
+	attributes, err := b.Bucket.Attributes(ctx, name)
+	b.attributes++
+	if b.changeVersion && b.attributes == 2 && attributes.Version != nil {
+		version := *attributes.Version
+		version.Value += "-changed"
+		attributes.Version = &version
+	}
+	return attributes, err
+}
+
+func (b *providerDiagnosticBucket) Get(ctx context.Context, name string) (io.ReadCloser, error) {
+	if b.getErr != nil {
+		return nil, b.getErr
+	}
+	if b.readErr != nil {
+		return io.NopCloser(iotest.ErrReader(b.readErr)), nil
+	}
+	return b.Bucket.Get(ctx, name)
+}
+
+func TestProviderPublisherDiagnosticsAreReadOnlyAndSanitized(t *testing.T) {
+	ctx := context.Background()
+	const prefix = "owned-diagnostic"
+	const poison = "must-not-log-owner-token-capability"
+	if strings.Contains(providerPublisherObservation("test", checkpoint.PublisherBusyObservation{Source: poison, Purpose: poison, OwnerID: poison}), poison) {
+		t.Fatal("observer output leaked unallowlisted metadata")
+	}
+	for _, test := range []struct {
+		name, body, status           string
+		changed, getError, readError bool
+	}{
+		{"stable", `{"config_id":1,"owner_id":"` + poison + `","purpose":"publisher","generation":2,"reserved_index":3,"bound_index":3,"lease_until_unix_ms":1234,"token":"` + poison + `","capabilities":"` + poison + `"}`, "stable", false, false, false},
+		{"absent", "", "absent", false, false, false},
+		{"changed", `{}`, "version-or-attributes-changed", true, false, false},
+		{"malformed", `{`, "malformed", false, false, false},
+		{"get-error", `{}`, "get-error", false, true, false},
+		{"read-error", `{}`, "read-or-close-error", false, false, true},
+		{"oversized", strings.Repeat("x", (8<<10)+1), "oversized", false, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			bucket := objstore.NewInMemBucket()
+			if test.body != "" {
+				if err := bucket.Upload(ctx, path.Join(prefix, "checkpoint/PUBLISHER"), strings.NewReader(test.body)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, beforeErr := bucket.Attributes(ctx, path.Join(prefix, "checkpoint/PUBLISHER"))
+			observed := &providerDiagnosticBucket{Bucket: bucket, changeVersion: test.changed}
+			if test.getError {
+				observed.getErr = errors.New(poison)
+			}
+			if test.readError {
+				observed.readErr = errors.New(poison)
+			}
+			diagnostic := readProviderPublisherDiagnostic(ctx, readOnlyLocalBucket{observed}, prefix)
+			if diagnostic.Status != test.status || strings.Contains(fmt.Sprint(diagnostic), poison) {
+				t.Fatalf("diagnostic status or sanitization mismatch: status=%s", diagnostic.Status)
+			}
+			if test.status == "stable" && (diagnostic.OwnerHash != providerDiagnosticHash(poison) || diagnostic.ConfigHash != providerDiagnosticHash("1") || diagnostic.Purpose != "publisher") {
+				t.Fatal("diagnostic did not preserve safe claim fields and identity hashes")
+			}
+			afterAttributes, afterErr := bucket.Attributes(ctx, path.Join(prefix, "checkpoint/PUBLISHER"))
+			if !reflect.DeepEqual(before, afterAttributes) || (beforeErr != nil) != (afterErr != nil) {
+				t.Fatal("diagnostic mutated the publisher version or attributes")
+			}
+			if test.body != "" {
+				reader, err := bucket.Get(ctx, path.Join(prefix, "checkpoint/PUBLISHER"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				after, readErr := io.ReadAll(reader)
+				closeErr := reader.Close()
+				if readErr != nil || closeErr != nil || string(after) != test.body {
+					t.Fatal("diagnostic mutated the publisher object")
+				}
+			}
+		})
+	}
+}
+
+func assertProviderCheckpointHost(t *testing.T, ctx context.Context, bucket objstore.Bucket, config rhiza.Config, hostID, wantName string) *checkpoint.Checkpoint {
 	t.Helper()
 	prefix := path.Join(config.ObjStorePrefix, config.ClusterID)
 	archive := recovery.NewManager(readOnlyLocalBucket{bucket}, prefix, 1)
@@ -233,6 +417,7 @@ func assertProviderCheckpointHost(t *testing.T, ctx context.Context, bucket objs
 	checkpointCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var lastErr error
+	var certified *checkpoint.Checkpoint
 	err := waitUntilReady(checkpointCtx, func() bool {
 		if lastErr = archive.Load(checkpointCtx); lastErr != nil {
 			return false
@@ -252,11 +437,15 @@ func assertProviderCheckpointHost(t *testing.T, ctx context.Context, bucket objs
 		}
 		matches, err := providerCheckpointHost(checkpointCtx, bucket, prefix, work, root, hostID, wantName)
 		lastErr = err
+		if err == nil && matches {
+			certified = root
+		}
 		return err == nil && matches
 	})
 	if err != nil {
 		t.Fatalf("certified checkpoint lacks the updated application host: %v (last read: %v)", err, lastErr)
 	}
+	return certified
 }
 
 func TestProviderCheckpointHostRetriesStaleSnapshot(t *testing.T) {
@@ -405,6 +594,18 @@ func TestRhizaProviderContract(t *testing.T) {
 
 	// Graceful closes verify persistence and restore, not exact-ACK crash durability.
 	t.Run("ternal-configured-before-ack-graceful-reopen-and-empty-cache-restore", func(t *testing.T) {
+		var observerMu sync.Mutex
+		var firstEvent, lastEvent checkpoint.PublisherBusyObservation
+		var eventCount uint64
+		ctx := checkpoint.WithPublisherBusyObserver(ctx, func(event checkpoint.PublisherBusyObservation) {
+			observerMu.Lock()
+			defer observerMu.Unlock()
+			if eventCount == 0 {
+				firstEvent = event
+			}
+			lastEvent = event
+			eventCount++
+		})
 		t.Setenv("TERNAL_DATA_CHECKPOINT_INTERVAL", "20ms")
 		t.Setenv("TERNAL_TRUST_ANCHOR_CONFIGMAP", "provider-contract")
 		t.Setenv("TERNAL_TRUST_ANCHOR_NAMESPACE", "test")
@@ -453,15 +654,37 @@ func TestRhizaProviderContract(t *testing.T) {
 		}
 		expectedName := "provider-updated"
 		for _, dataDir := range []string{dir, t.TempDir()} {
-			assertProviderCheckpointHost(t, ctx, bucket, config, host.ID, expectedName)
-			if err := current.Close(); err != nil {
-				t.Fatal(err)
+			certified := assertProviderCheckpointHost(t, ctx, bucket, config, host.ID, expectedName)
+			closeStarted := time.Now()
+			closeErr := current.Close()
+			closeFinished, closeContextErr := time.Now(), ctx.Err()
+			if closeErr != nil {
+				t.Logf("standalone Close failed: started=%s finished=%s original_context_error=%v", closeStarted.UTC().Format(time.RFC3339Nano), closeFinished.UTC().Format(time.RFC3339Nano), closeContextErr)
+				t.Fatal(closeErr)
 			}
 			if err := current.Ready(ctx); err == nil {
 				t.Fatal("closed previous standalone writer still serves readiness")
 			}
 			current = nil
+			openStarted := time.Now()
 			current, err = Open(ctx, dataDir)
+			openFinished, openContextErr := time.Now(), ctx.Err()
+			if dataDir != dir {
+				// No network diagnostics precede Close or cold Open: preserve the
+				// original release/admission timing and report its outcome first.
+				observerMu.Lock()
+				first, last, count := firstEvent, lastEvent, eventCount
+				observerMu.Unlock()
+				t.Logf("standalone cold lifecycle: close_started=%s close_finished=%s close_ok=%t close_context_error=%v open_started=%s open_finished=%s open_ok=%t open_context_error=%v certified_index=%d certified_generation=%d certified_config_hash=%s certified_root_hash=%x observer_events=%d observer_scope=open-context-derived", closeStarted.UTC().Format(time.RFC3339Nano), closeFinished.UTC().Format(time.RFC3339Nano), closeErr == nil, closeContextErr, openStarted.UTC().Format(time.RFC3339Nano), openFinished.UTC().Format(time.RFC3339Nano), err == nil, openContextErr, certified.Index, certified.Generation, providerDiagnosticHash(fmt.Sprint(certified.ConfigID)), certified.RootHash, count)
+				if count > 0 {
+					t.Log(providerPublisherObservation("first", first))
+					t.Log(providerPublisherObservation("last", last))
+				}
+				diagnosticCtx, cancelDiagnostic := context.WithTimeout(context.Background(), 5*time.Second)
+				diagnostic := readProviderPublisherDiagnostic(diagnosticCtx, readOnlyLocalBucket{bucket}, path.Join(config.ObjStorePrefix, config.ClusterID))
+				cancelDiagnostic()
+				t.Logf("publisher after cold Open outcome (read-only, not a readiness gate): %+v", diagnostic)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
