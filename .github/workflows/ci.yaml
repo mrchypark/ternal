@@ -75,6 +75,12 @@ jobs:
           go build -trimpath -o dist/bin/ternal-api ./cmd/ternal-api
           go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl
           go build -trimpath -o dist/bin/ternal-agent ./cmd/ternal-agent
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "dist/bin/ternal-api-linux-$arch" ./cmd/ternal-api
+            printf 'linux/%s CGO_ENABLED=0 ternal-api build PASS\n' "$arch"
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "dist/bin/ternal-anchor-linux-$arch" ./cmd/ternal-anchor
+            printf 'linux/%s CGO_ENABLED=0 ternal-anchor build PASS\n' "$arch"
+          done
 
       - name: Verify packaging and deployment contracts
         run: |
@@ -82,6 +88,7 @@ jobs:
           sh deploy/agent/package-linux-amd64.test.sh
           sh deploy/cli/package-linux-amd64.test.sh
           sh deploy/e2e/kiri-oidc-e2e-20261204/client-flow.test.sh
+          sh deploy/e2e/object-store-contract.test.sh
           sh deploy/backup/local-backup.test.sh
           sh deploy/backup/local-backup-restore.test.sh
           sh deploy/k8s-secret-helpers.test.sh
@@ -145,6 +152,79 @@ jobs:
             test "$status" -eq 1
             printf '%s\n' "$output" | grep -Fx 'ternal-api: local-preflight requires TERNAL_DATA_LOCAL=1'
           done
+
+  object-store-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        provider: [s3, gcs, azure]
+    env:
+      DOCKER_CONTEXT: default
+      PROVIDER: ${{ matrix.provider }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify isolated provider prerequisites
+        run: |
+          command -v docker jq timeout
+          version=$(go env GOVERSION)
+          test "$version" = go1.27.4
+          context=$(docker context show)
+          test "$context" = default
+          git cat-file -e '441415a8b1b6911afb5e405ae3f8611e5b98c5ab^{commit}'
+          df -h "$RUNNER_TEMP"
+          available=$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 { print $4 }')
+          case "$available" in ''|*[!0-9]*) exit 1 ;; esac
+          test "$available" -ge 8388608
+          containers=$(timeout --kill-after=5s 30s docker ps -aq --filter 'label=ternal.contract.owner')
+          test -z "$containers"
+          networks=$(timeout --kill-after=5s 30s docker network ls -q --filter 'label=ternal.contract.owner')
+          test -z "$networks"
+
+      - name: Verify provider SDK, race, and warm/cold restore contracts
+        id: provider_contract
+        run: |
+          log="$RUNNER_TEMP/provider-$PROVIDER.log"
+          status=0
+          timeout --kill-after=30s 60m env GO="$(command -v go)" TERNAL_CONTRACT_ENGINE=docker \
+            sh deploy/e2e/object-store-contract.sh "$PROVIDER" > "$log" 2>&1 || status=$?
+          cat "$log"
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          grep -Fx "provider=$PROVIDER suite=normal PASS" "$log"
+          grep -Fx "provider=$PROVIDER suite=race PASS" "$log"
+          grep -Fx "provider=$PROVIDER upgrade=v0.21.2-to-v0.27.7 mode=warm PASS" "$log"
+          grep -Fx "provider=$PROVIDER upgrade=v0.21.2-to-v0.27.7 mode=cold PASS" "$log"
+
+      - name: Verify provider resources were removed
+        if: ${{ always() }}
+        timeout-minutes: 2
+        run: |
+          containers=$(timeout --kill-after=5s 30s docker ps -aq --filter 'label=ternal.contract.owner')
+          test -z "$containers"
+          networks=$(timeout --kill-after=5s 30s docker network ls -q --filter 'label=ternal.contract.owner')
+          test -z "$networks"
+
+      - name: Preserve sanitized provider failure diagnostics
+        if: ${{ always() && steps.provider_contract.outcome != 'success' && steps.provider_contract.outputs.diagnostics_path != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: object-store-contract-${{ matrix.provider }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.provider_contract.outputs.diagnostics_path }}
+          if-no-files-found: error
+          retention-days: 7
 
   local-admission:
     runs-on: ubuntu-24.04
