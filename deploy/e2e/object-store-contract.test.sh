@@ -14,14 +14,14 @@ case $(basename "$0") in
         printf '%s: go1.27.4\n' "$3"
         case $(basename "$3") in
           old.test) printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.21.2\th1:q1bAEo2pHpm7dBpSEGWZ4VjbQk++dtB62sB8BKu7dn0=\n' ;;
-          new.test) printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.28.0\th1:orVRyyN1O2XMvkqmaCRmXZEnLRyoSCVE94DXlkLKRdo=\n' ;;
+          new.test) printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.29.0\th1:ZNRcuGr4ipwXs9/Hm4Wa+wxWqYFG94NmZvH6/hu0SP8=\n' ;;
           *) exit 64 ;;
         esac
         ;;
       env:GOMODCACHE|env:GOCACHE) printf '%s\n' "$CONTRACT_MOCK_DIR/cache" ;;
       mod:download)
-        [ "${3-}" = -json ] && [ "${4-}" = github.com/mrchypark/rhiza@v0.28.0 ] || exit 64
-        printf '%s\n' '{"Path":"github.com/mrchypark/rhiza","Version":"v0.28.0","Sum":"h1:orVRyyN1O2XMvkqmaCRmXZEnLRyoSCVE94DXlkLKRdo=","GoModSum":"h1:USsyKNozfdR8dvhkyBMtndjy7zZKSfeBgzoouAvw5lY="}'
+        [ "${3-}" = -json ] && [ "${4-}" = github.com/mrchypark/rhiza@v0.29.0 ] || exit 64
+        printf '%s\n' '{"Path":"github.com/mrchypark/rhiza","Version":"v0.29.0","Sum":"h1:ZNRcuGr4ipwXs9/Hm4Wa+wxWqYFG94NmZvH6/hu0SP8=","GoModSum":"h1:USsyKNozfdR8dvhkyBMtndjy7zZKSfeBgzoouAvw5lY="}'
         exit 0
         ;;
       test:*)
@@ -35,7 +35,20 @@ case $(basename "$0") in
         else
           [ "$TERNAL_TEST_ENDPOINT" = http://127.0.0.1:56789 ]
           printf '%s\n' "$TERNAL_TEST_ENDPOINT" >> "$CONTRACT_MOCK_DIR/sdk-endpoints"
-          [ "$CONTRACT_MOCK_CASE" != sdk-failure ] || exit 37
+          jq -nc --arg p github.com/mrchypark/ternal/internal/store --arg t TestRhizaProviderContract/ternal-configured-before-ack-graceful-reopen-and-empty-cache-restore '
+            {Package:$p,Test:$t,Action:"output",Output:"    rhiza_provider_contract_test.go:99: standalone cold lifecycle: close_ok=true open_ok=true\n"},
+            {Package:$p,Test:$t,Action:"output",Output:"    rhiza_provider_contract_test.go:99: publisher observer first: purpose=publisher owner_hash=1234\n"},
+            {Package:$p,Test:$t,Action:"output",Output:"    rhiza_provider_contract_test.go:99: publisher after cold Open outcome (read-only, not a readiness gate): {Status:absent}\n"},
+            {Package:"wrong-package",Test:$t,Action:"output",Output:"    rhiza_provider_contract_test.go:99: publisher observer PRIVATE-OWNER-TOKEN-CAPABILITY\n"},
+            {Package:$p,Test:"TestOther",Action:"output",Output:"    rhiza_provider_contract_test.go:99: publisher observer PRIVATE-OWNER-TOKEN-CAPABILITY\n"},
+            {Package:$p,Test:$t,Action:"output",Output:"    other_test.go:99: publisher observer PRIVATE-OWNER-TOKEN-CAPABILITY\n"},
+            {Package:$p,Test:$t,Action:"output",Output:"    rhiza_provider_contract_test.go:99: raw claim PRIVATE-OWNER-TOKEN-CAPABILITY\n"},
+            {Package:$p,Test:$t,Action:"output",Output:"    rhiza_provider_contract_test.go:99: publisher observer first: purpose=publisher\nPRIVATE-OWNER-TOKEN-CAPABILITY\n"}'
+          case "$CONTRACT_MOCK_CASE" in
+            sdk-failure) printf '%s\n' '{"Package":"github.com/mrchypark/ternal/internal/store","Test":"TestRhizaProviderContract","Action":"fail"}'; exit 37 ;;
+            diagnostic-malformed-json) printf '%s\n' '{'; exit 37 ;;
+            diagnostic-output-format) printf '%s\n' '{"Package":"github.com/mrchypark/ternal/internal/store","Test":"TestRhizaProviderContract/ternal-configured-before-ack-graceful-reopen-and-empty-cache-restore","Action":"output","Output":7}' ;;
+          esac
           printf '%s\n' '{"Test":"TestRhizaProviderContract","Action":"pass"}'
         fi
         ;;
@@ -45,7 +58,7 @@ case $(basename "$0") in
     ;;
   old.test|new.test)
     case "$(basename "$0"):$TERNAL_UPGRADE_PHASE:$TERNAL_UPGRADE_EXPECTED_VERSION" in
-      old.test:seed:v0.21.2|new.test:verify:v0.28.0) ;;
+      old.test:seed:v0.21.2|new.test:verify:v0.29.0) ;;
       *) exit 64 ;;
     esac
     cold=false
@@ -274,7 +287,7 @@ write_valid_log() {
     "    rhiza_upgrade_test.go:99: Ternal fixture $2 passed: dependency=$3 Go=go1.27.4 cold=$4" \
     '--- PASS: TestRhizaUpgradeFixture (0.01s)' PASS > "$1"
 }
-for spec in seed:v0.21.2:false verify:v0.28.0:false verify:v0.28.0:true; do
+for spec in seed:v0.21.2:false verify:v0.29.0:false verify:v0.29.0:true; do
   phase=${spec%%:*}
   rest=${spec#*:}
   version=${rest%%:*}
@@ -286,14 +299,14 @@ printf '' > "$tmp/empty.log"
 printf '%s\n' 'testing: warning: no tests to run' PASS > "$tmp/no-test.log"
 printf '%s\n' '=== RUN   TestRhizaUpgradeFixture' '--- SKIP: TestRhizaUpgradeFixture (0.00s)' PASS > "$tmp/skip.log"
 write_valid_log "$tmp/wrong-phase.log" verify v0.21.2 false
-write_valid_log "$tmp/wrong-version.log" seed v0.28.0 false
+write_valid_log "$tmp/wrong-version.log" seed v0.29.0 false
 write_valid_log "$tmp/wrong-cold.log" seed v0.21.2 true
 printf '%s\n' '    rhiza_upgrade_test.go:99: Ternal fixture seed passed: dependency=v0.21.2 Go=go1.27.4 cold=false' '--- PASS: TestOtherFixture (0.01s)' PASS > "$tmp/wrong-name.log"
 for invalid in empty no-test skip wrong-phase wrong-version wrong-cold wrong-name; do
   if sh "$runner" --check-fixture "$tmp/$invalid.log" seed v0.21.2 false; then printf 'invalid fixture accepted: %s\n' "$invalid" >&2; exit 1; fi
 done
-write_valid_log "$tmp/stale-version.log" verify v0.27.7 false
-if sh "$runner" --check-fixture "$tmp/stale-version.log" verify v0.28.0 false; then printf '%s\n' 'stale dependency version accepted' >&2; exit 1; fi
+write_valid_log "$tmp/stale-version.log" verify v0.28.0 false
+if sh "$runner" --check-fixture "$tmp/stale-version.log" verify v0.29.0 false; then printf '%s\n' 'stale dependency version accepted' >&2; exit 1; fi
 printf '%s\n' 'upgrade fixture pass/skip/sentinel gates PASS'
 
 mkdir "$tmp/bin"
@@ -332,7 +345,7 @@ done
 printf '%s\n' 'Apple create-then-error ownership/absence gates PASS'
 
 for command in docker curl git; do ln -s "$root/deploy/e2e/object-store-contract.test.sh" "$tmp/bin/$command"; done
-for specification in s3:healthy:0 gcs:healthy:0 azure:healthy:0 s3:emulator-exited:1 s3:proxy-exited:1 s3:missing-mapping:1 s3:external-mapping:1 s3:anonymous-volume:1 s3:tmpfs-missing:1 s3:tmpfs-size:1 s3:tmpfs-permissions:1 s3:tmpfs-query-error:41 s3:legacy-mounts-tmpfs:1 s3:invalid-ip:1 s3:foreign:1 s3:foreign-network:1 s3:network-create-error:17 s3:emulator-create-error:17 s3:proxy-create-error:19 s3:connect-error:23 s3:port-error:29 s3:sdk-failure:37 s3:cleanup-error:1; do
+for specification in s3:healthy:0 gcs:healthy:0 azure:healthy:0 s3:emulator-exited:1 s3:proxy-exited:1 s3:missing-mapping:1 s3:external-mapping:1 s3:anonymous-volume:1 s3:tmpfs-missing:1 s3:tmpfs-size:1 s3:tmpfs-permissions:1 s3:tmpfs-query-error:41 s3:legacy-mounts-tmpfs:1 s3:invalid-ip:1 s3:foreign:1 s3:foreign-network:1 s3:network-create-error:17 s3:emulator-create-error:17 s3:proxy-create-error:19 s3:connect-error:23 s3:port-error:29 s3:sdk-failure:37 s3:diagnostic-malformed-json:37 s3:diagnostic-output-format:1 s3:cleanup-error:1; do
   provider=${specification%%:*}
   rest=${specification#*:}
   scenario=${rest%:*}
@@ -361,22 +374,38 @@ for specification in s3:healthy:0 gcs:healthy:0 azure:healthy:0 s3:emulator-exit
   fi
   if grep -Fx 'network rm bridge' "$directory/calls" >/dev/null; then exit 1; fi
   if [ "$scenario" = healthy ]; then
-    for marker in 'suite=normal' 'suite=race' 'upgrade=v0.21.2-to-v0.28.0 mode=warm' 'upgrade=v0.21.2-to-v0.28.0 mode=cold'; do
+    for marker in 'suite=normal' 'suite=race' 'upgrade=v0.21.2-to-v0.29.0 mode=warm' 'upgrade=v0.21.2-to-v0.29.0 mode=cold'; do
       grep -Fx "provider=$provider $marker PASS" "$directory/output.log" >/dev/null
     done
     case "$provider" in s3) port=4566 ;; gcs) port=4588 ;; azure) port=4577 ;; esac
     grep -Fx "  reverse_proxy http://172.19.0.2:$port {" "$directory/Caddyfile" >/dev/null
     for setting in '  admin off' '  auto_https off' '  persist_config off' '    output discard' '      compression off'; do grep -Fx "$setting" "$directory/Caddyfile" >/dev/null; done
     [ "$(grep -Fxc http://127.0.0.1:56789 "$directory/sdk-endpoints")" -eq 2 ]
-    [ ! -f "$directory/github-output" ]
-  else
-    diagnostics=$(sed -n 's/^diagnostics_path=//p' "$directory/github-output")
-    [ -f "$diagnostics/run.txt" ]
-    case "$scenario" in foreign|foreign-network|cleanup-error|tmpfs-query-error) cleanup_failed=1 ;; *) cleanup_failed=0 ;; esac
-    grep -Fx "cleanup_failed=$cleanup_failed" "$diagnostics/run.txt" >/dev/null
-    if [ -f "$directory/Caddyfile" ]; then
-      [ -f "$diagnostics/proxy-state.log" ] && [ -f "$diagnostics/proxy-ports.log" ] && [ -f "$diagnostics/proxy-mounts.log" ] && [ -f "$diagnostics/proxy-tmpfs.log" ]
-    fi
   fi
+  diagnostics=$(sed -n 's/^diagnostics_path=//p' "$directory/github-output")
+  [ -f "$diagnostics/run.txt" ]
+  case "$scenario" in foreign|foreign-network|cleanup-error|tmpfs-query-error) cleanup_failed=1 ;; *) cleanup_failed=0 ;; esac
+  grep -Fx "cleanup_failed=$cleanup_failed" "$diagnostics/run.txt" >/dev/null
+  case "$scenario" in diagnostic-malformed-json|diagnostic-output-format) collector_failed=1 ;; *) collector_failed=0 ;; esac
+  grep -Fx "collector_failed=$collector_failed" "$diagnostics/run.txt" >/dev/null
+  if [ -f "$directory/Caddyfile" ]; then
+    [ -f "$diagnostics/proxy-state.log" ] && [ -f "$diagnostics/proxy-ports.log" ] && [ -f "$diagnostics/proxy-mounts.log" ] && [ -f "$diagnostics/proxy-tmpfs.log" ]
+  fi
+  [ -z "$(find "$diagnostics" -name '*.jsonl' -o -name '*.stderr')" ]
+  if grep -R 'PRIVATE-OWNER-TOKEN-CAPABILITY' "$diagnostics" >/dev/null; then exit 1; fi
+  case "$scenario" in healthy|sdk-failure|diagnostic-output-format)
+    for marker in 'standalone cold lifecycle:' 'publisher observer ' 'publisher after cold Open outcome'; do
+      grep -F "$marker" "$diagnostics/normal-publisher.log" >/dev/null
+    done
+    ;;
+  esac
+  case "$scenario" in
+    sdk-failure)
+      grep -Fx 'original_exit=37' "$diagnostics/run.txt" >/dev/null
+      grep -Fx 'action=fail test=TestRhizaProviderContract' "$diagnostics/normal-outcomes.log" >/dev/null
+      ;;
+    diagnostic-malformed-json) grep -Fx 'original_exit=37' "$diagnostics/run.txt" >/dev/null ;;
+    diagnostic-output-format) grep -Fx 'original_exit=0' "$diagnostics/run.txt" >/dev/null ;;
+  esac
   printf 'Docker topology/cleanup case provider=%s scenario=%s exit=%s PASS\n' "$provider" "$scenario" "$status"
 done

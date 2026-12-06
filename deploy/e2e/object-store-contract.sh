@@ -5,7 +5,7 @@ exec 3>&2
 usage() { printf '%s\n' 'usage: object-store-contract.sh [--plan] s3|gcs|azure' '       object-store-contract.sh --check-fixture LOG seed|verify VERSION false|true' >&2; exit 2; }
 fixture_passed() {
   [ -f "$1" ] && [ -r "$1" ] || return 1
-  case "$2:$3:$4" in seed:v0.21.2:false|verify:v0.28.0:false|verify:v0.28.0:true) ;; *) return 1 ;; esac
+  case "$2:$3:$4" in seed:v0.21.2:false|verify:v0.29.0:false|verify:v0.29.0:true) ;; *) return 1 ;; esac
   passes=$(grep -Ec '^--- PASS: TestRhizaUpgradeFixture \([0-9]+([.][0-9]+)?s\)$' "$1" || true)
   [ "$passes" = 1 ] || return 1
   if grep -Eq '^--- (SKIP|FAIL): TestRhizaUpgradeFixture([ /]|$)|no tests to run' "$1"; then return 1; fi
@@ -42,11 +42,11 @@ fi
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
 GO=${GO:-$(GOTOOLCHAIN=go1.27.4 go env GOROOT)/bin/go}
 [ "$("$GO" version | cut -d ' ' -f 3)" = go1.27.4 ] || { printf '%s\n' 'Go 1.27.4 is required' >&2; exit 1; }
-release_json=$(GOWORK=off "$GO" mod download -json github.com/mrchypark/rhiza@v0.28.0)
+release_json=$(GOWORK=off "$GO" mod download -json github.com/mrchypark/rhiza@v0.29.0)
 printf '%s\n' "$release_json" | jq -e \
   '.Path == "github.com/mrchypark/rhiza" and
-   .Version == "v0.28.0" and
-   .Sum == "h1:orVRyyN1O2XMvkqmaCRmXZEnLRyoSCVE94DXlkLKRdo=" and
+   .Version == "v0.29.0" and
+   .Sum == "h1:ZNRcuGr4ipwXs9/Hm4Wa+wxWqYFG94NmZvH6/hu0SP8=" and
    .GoModSum == "h1:USsyKNozfdR8dvhkyBMtndjy7zZKSfeBgzoouAvw5lY="' >/dev/null
 modcache=$("$GO" env GOMODCACHE)
 gocache=$("$GO" env GOCACHE)
@@ -71,6 +71,15 @@ remove_work() {
   find "$work" -type f -exec rm -f {} +
   find "$work" -depth -type d -exec rmdir {} +
   [ ! -e "$work" ]
+}
+export_provider_diagnostics() {
+  jq -sr '
+    .[] | select(.Package == "github.com/mrchypark/ternal/internal/store" and
+      .Test == "TestRhizaProviderContract/ternal-configured-before-ack-graceful-reopen-and-empty-cache-restore" and .Action == "output") |
+    if (.Output | type) != "string" then error("invalid diagnostic Output type") else
+      .Output | capture("^[ \\t]*rhiza_provider_contract_test\\.go:[0-9]+: (?<message>(?:standalone cold lifecycle:|publisher observer |publisher after cold Open outcome)[^\\r\\n]*)\\n?$")? | .message
+    end
+  ' "$1" > "$2"
 }
 cleanup() {
   original=$?
@@ -129,22 +138,31 @@ cleanup() {
     all=$(container network list --format json) || failed=1
     printf '%s' "$all" | jq -e --arg n "$network" '[.[]|select(.id==$n)]|length==0' >/dev/null || failed=1
   fi
-  if [ "$original" -ne 0 ] || [ "$failed" -ne 0 ]; then
-    diagnostics=$(mktemp -d "${TMPDIR:-/tmp}/ternal-provider-diagnostics-$provider.XXXXXX")
-    printf 'owner=%s\ncontainer=%s\nnetwork=%s\nimage=%s\ncleanup_failed=%s\n' "$owner" "$name" "$network" "$image" "$failed" > "$diagnostics/run.txt"
-    if [ "$engine" = docker ]; then printf 'proxy=%s\nproxy_image=%s\n' "$proxy" "$proxy_image" >> "$diagnostics/run.txt"; fi
-    for file in "$work"/*.jsonl "$work"/*.stderr "$work"/*-build.txt "$work"/*.log; do
-      [ -f "$file" ] || continue
-      tail -c 262144 "$file" > "$diagnostics/$(basename "$file")"
-    done
-    remove_work || { failed=1; printf 'Temporary cleanup incomplete: %s\n' "$work" >&3; }
-    printf 'Provider diagnostics retained: %s\n' "$diagnostics" >&3
-    if [ -n "${GITHUB_OUTPUT:-}" ]; then printf 'diagnostics_path=%s\n' "$diagnostics" >> "$GITHUB_OUTPUT"; fi
-    [ "$original" -eq 0 ] || exit "$original"
-    exit 1
-  fi
+  diagnostics=$(mktemp -d "${TMPDIR:-/tmp}/ternal-provider-diagnostics-$provider.XXXXXX") || { remove_work; [ "$original" -eq 0 ] || exit "$original"; exit 1; }
+  collector_failed=0
+  for suite in normal race; do
+    [ -f "$work/$suite.jsonl" ] || continue
+    if ! export_provider_diagnostics "$work/$suite.jsonl" "$diagnostics/$suite-publisher.log" 2> "$work/$suite-export.stderr"; then
+      collector_failed=1
+      printf 'Sanitized provider log extraction failed: suite=%s\n' "$suite" >&3
+    fi
+    jq -sr '.[] | select(.Package == "github.com/mrchypark/ternal/internal/store" and (.Action == "fail" or .Action == "skip")) |
+      select((.Test // "TestRhizaProviderContract") | test("^TestRhizaProviderContract(/[A-Za-z0-9_-]+)*$")) |
+      "action=\(.Action) test=\(.Test // "TestRhizaProviderContract")"' "$work/$suite.jsonl" > "$diagnostics/$suite-outcomes.log" 2> "$work/$suite-outcomes.stderr" || collector_failed=1
+  done
+  # Preserve bounded structural/build summaries, never raw Go JSON or SDK logs.
+  for file in emulator-state.log emulator-ports.log emulator-mounts.log emulator-tmpfs.log proxy-state.log proxy-ports.log proxy-mounts.log proxy-tmpfs.log old-build.txt new-build.txt; do
+    [ -f "$work/$file" ] || continue
+    tail -c 262144 "$work/$file" > "$diagnostics/$file" || collector_failed=1
+  done
   # All files are generated under this private directory; never delete a caller path.
-  remove_work || exit 1
+  remove_work || { failed=1; printf 'Temporary cleanup incomplete: %s\n' "$work" >&3; }
+  printf 'owner=%s\ncontainer=%s\nnetwork=%s\nimage=%s\noriginal_exit=%s\ncleanup_failed=%s\ncollector_failed=%s\n' "$owner" "$name" "$network" "$image" "$original" "$failed" "$collector_failed" > "$diagnostics/run.txt" || collector_failed=1
+  if [ "$engine" = docker ]; then printf 'proxy=%s\nproxy_image=%s\n' "$proxy" "$proxy_image" >> "$diagnostics/run.txt" || collector_failed=1; fi
+  printf 'Provider diagnostics retained: %s\n' "$diagnostics" >&3
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then printf 'diagnostics_path=%s\n' "$diagnostics" >> "$GITHUB_OUTPUT" || collector_failed=1; fi
+  [ "$original" -eq 0 ] || exit "$original"
+  [ "$failed" -eq 0 ] && [ "$collector_failed" -eq 0 ] || exit 1
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -277,7 +295,7 @@ go_env "$GO" version -m "$work/old.test" > "$work/old-build.txt"
 go_env "$GO" version -m "$work/new.test" > "$work/new-build.txt"
 grep -F 'go1.27.4' "$work/old-build.txt" "$work/new-build.txt"
 grep -Fx "$(printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.21.2\th1:q1bAEo2pHpm7dBpSEGWZ4VjbQk++dtB62sB8BKu7dn0=')" "$work/old-build.txt"
-grep -Fx "$(printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.28.0\th1:orVRyyN1O2XMvkqmaCRmXZEnLRyoSCVE94DXlkLKRdo=')" "$work/new-build.txt"
+grep -Fx "$(printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.29.0\th1:ZNRcuGr4ipwXs9/Hm4Wa+wxWqYFG94NmZvH6/hu0SP8=')" "$work/new-build.txt"
 for mode in warm cold; do
   mkdir "$work/$mode"
   prefix="upgrade/$owner/$mode"
@@ -286,10 +304,10 @@ for mode in warm cold; do
   fixture_passed "$work/$mode-old.log" seed v0.21.2 false
   cold=0
   [ "$mode" != cold ] || cold=1
-  test_env env TERNAL_UPGRADE_PHASE=verify TERNAL_UPGRADE_EXPECTED_VERSION=v0.28.0 TERNAL_UPGRADE_ROOT="$work/$mode" TERNAL_UPGRADE_PREFIX="$prefix" TERNAL_UPGRADE_COLD="$cold" \
+  test_env env TERNAL_UPGRADE_PHASE=verify TERNAL_UPGRADE_EXPECTED_VERSION=v0.29.0 TERNAL_UPGRADE_ROOT="$work/$mode" TERNAL_UPGRADE_PREFIX="$prefix" TERNAL_UPGRADE_COLD="$cold" \
     "$work/new.test" -test.v -test.timeout=4m -test.run '^TestRhizaUpgradeFixture$' > "$work/$mode-new.log" 2>&1
   cold_bool=false
   [ "$cold" -ne 1 ] || cold_bool=true
-  fixture_passed "$work/$mode-new.log" verify v0.28.0 "$cold_bool"
-  printf 'provider=%s upgrade=v0.21.2-to-v0.28.0 mode=%s PASS\n' "$provider" "$mode"
+  fixture_passed "$work/$mode-new.log" verify v0.29.0 "$cold_bool"
+  printf 'provider=%s upgrade=v0.21.2-to-v0.29.0 mode=%s PASS\n' "$provider" "$mode"
 done

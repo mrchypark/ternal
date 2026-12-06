@@ -205,8 +205,8 @@ jobs:
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           grep -Fx "provider=$PROVIDER suite=normal PASS" "$log"
           grep -Fx "provider=$PROVIDER suite=race PASS" "$log"
-          grep -Fx "provider=$PROVIDER upgrade=v0.21.2-to-v0.28.0 mode=warm PASS" "$log"
-          grep -Fx "provider=$PROVIDER upgrade=v0.21.2-to-v0.28.0 mode=cold PASS" "$log"
+          grep -Fx "provider=$PROVIDER upgrade=v0.21.2-to-v0.29.0 mode=warm PASS" "$log"
+          grep -Fx "provider=$PROVIDER upgrade=v0.21.2-to-v0.29.0 mode=cold PASS" "$log"
 
       - name: Verify provider resources were removed
         if: ${{ always() }}
@@ -217,8 +217,8 @@ jobs:
           networks=$(timeout --kill-after=5s 30s docker network ls -q --filter 'label=ternal.contract.owner')
           test -z "$networks"
 
-      - name: Preserve sanitized provider failure diagnostics
-        if: ${{ always() && steps.provider_contract.outcome != 'success' && steps.provider_contract.outputs.diagnostics_path != '' }}
+      - name: Preserve sanitized provider diagnostics
+        if: ${{ always() && steps.provider_contract.outputs.diagnostics_path != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: object-store-contract-${{ matrix.provider }}-${{ github.run_id }}-${{ github.run_attempt }}
