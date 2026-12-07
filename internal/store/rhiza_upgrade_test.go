@@ -29,7 +29,7 @@ func TestRhizaUpgradeFixture(t *testing.T) {
 		t.Fatal("unknown upgrade fixture phase")
 	}
 	wantVersion := os.Getenv("TERNAL_UPGRADE_EXPECTED_VERSION")
-	if wantVersion != "v0.21.2" && wantVersion != "v0.30.0" {
+	if wantVersion != "v0.21.2" && wantVersion != "v0.30.1" {
 		t.Fatal("fixture requires an exact supported dependency version")
 	}
 	build, ok := debug.ReadBuildInfo()
