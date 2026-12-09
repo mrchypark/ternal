@@ -6,8 +6,11 @@ supervises `pigeons roost`; OpenSSH reaches it through `ternalctl proxy` and
 library. Ternal owns persistent identity, explicit addresses, inventory, policy,
 300-second grants, audit, route selection, and strict SSH host-key trust.
 
-The bridge uses `mrchypark/pigeons` commit
-`62e65bd0bb99fcb43dd4e506e554bfa88766dd46`. Its transport changes retain:
+The bridge uses `mrchypark/pigeons` `v0.2.5` commit
+`7b84abc613d4ce143452df4793981324d8dc5925`. It pins iroh/noq `1.6.0`,
+netwatch `0.20.3`, postcard `1.1.3`, iroh-services `2.0.0`, and serde_json
+`1.0.157` for the current JSON deserialization advisories. Its transport changes
+retain:
 
 - [n0-computer/pigeons#21](https://github.com/n0-computer/pigeons/pull/21):
   versioned `/pigeons/1` stream preface and bidirectional half-close/drain.
