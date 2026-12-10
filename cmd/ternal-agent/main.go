@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/mrchypark/ternal/internal/deviceauth"
+	"github.com/mrchypark/ternal/internal/transportidentity"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -410,7 +411,12 @@ func supervise(parent context.Context, cfg config) error {
 		return err
 	}
 	for {
-		child := exec.Command(cfg.Pigeons, roostArgs(cfg)...)
+		keyDir, err := roostKeyDir()
+		if err != nil {
+			return err
+		}
+		args := append(roostArgs(cfg), "--key-dir", keyDir, "--expected-id", endpointID)
+		child := exec.Command(cfg.Pigeons, args...)
 		child.Stdout, child.Stderr = os.Stderr, os.Stderr
 		if err := child.Start(); err != nil {
 			return err
@@ -485,8 +491,6 @@ func loadDevice(cfg config) (ed25519.PrivateKey, deviceauth.Identity, string, er
 	return private, identity, endpointID, err
 }
 
-var endpointIDTimeout = 30 * time.Second
-
 var (
 	endpointIDCacheMu sync.Mutex
 	endpointIDCache   = map[string]string{}
@@ -501,39 +505,29 @@ func roostEndpointID(cfg config) (string, error) {
 		return id, nil
 	}
 	endpointIDCacheMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), endpointIDTimeout)
-	defer cancel()
-	// Stdout goes to a file, not a pipe: a hung helper's orphaned
-	// grandchildren cannot hold a pipe open past the deadline.
-	tmp, err := os.CreateTemp("", "ternal-endpoint-id-*")
+	keyDir, err := roostKeyDir()
 	if err != nil {
 		return "", err
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	cmd := exec.CommandContext(ctx, cfg.Pigeons, "endpoint-id")
-	cmd.Stdout = tmp
-	runErr := cmd.Run()
-	closeErr := tmp.Close()
-	output, readErr := os.ReadFile(tmpName)
-	if runErr != nil {
-		return "", fmt.Errorf("read persistent roost identity: %w", runErr)
+	_, id, err := transportidentity.Load(keyDir)
+	if err != nil {
+		return "", fmt.Errorf("read persistent roost identity: %w", err)
 	}
-	if closeErr != nil {
-		return "", closeErr
-	}
-	if readErr != nil {
-		return "", readErr
-	}
-	id := strings.TrimSpace(string(output))
-	if !validEndpointID(id) {
-		return "", errors.New("pigeons returned invalid roost endpoint id")
-	}
-	id = strings.ToLower(id)
 	endpointIDCacheMu.Lock()
 	endpointIDCache[cfg.Pigeons] = id
 	endpointIDCacheMu.Unlock()
 	return id, nil
+}
+
+func roostKeyDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(home) {
+		return "", errors.New("home directory is not absolute")
+	}
+	return filepath.Join(home, ".ssh"), nil
 }
 
 func roostArgs(cfg config) []string {

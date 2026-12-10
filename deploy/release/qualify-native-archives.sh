@@ -103,11 +103,14 @@ if [ "$status" != 1 ] || ! grep -q 'fingerprint mismatch' "$work/wrong-host.stde
 
 qualify_transport() {
 	transport=$1 role=$2
-	first=$(run "$transport" endpoint-id --key-dir "$work/$role-identity" 2>"$work/$role-endpoint.stderr")
-	second=$(run "$transport" endpoint-id --key-dir "$work/$role-identity" 2>>"$work/$role-endpoint.stderr")
+	run "$transport" fly --help >"$work/$role-transport-help.stdout" 2>"$work/$role-transport-help.stderr"
+	first=$(run "$cli" transport-identity --key-dir "$work/$role-identity" 2>"$work/$role-endpoint.stderr")
+	second=$(run "$cli" transport-identity --key-dir "$work/$role-identity" 2>>"$work/$role-endpoint.stderr")
 	[ "${#first}" = 64 ] || fail 'candidate transport returned an invalid endpoint ID'
 	printf '%s\n' "$first" | grep -Eq '^[0-9a-fA-F]{64}$' || fail 'candidate transport returned an invalid endpoint ID'
 	[ "$first" = "$second" ] || fail 'candidate transport did not preserve its endpoint ID'
+	checked=$(run "$transport" check-identity --key-dir "$work/$role-identity" --expected-id "$first" 2>>"$work/$role-endpoint.stderr")
+	[ "$checked" = "$first" ] || fail 'candidate transport did not load the provisioned identity'
 	[ -n "$(find "$work/$role-identity" -type f -print)" ] || fail 'candidate transport did not persist its identity'
 }
 phase='cli-transport-identity'

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -98,6 +99,46 @@ func TestSignedDeviceHeartbeatAndAuthorizedKeys(t *testing.T) {
 	}
 	if !relayAllowed || otherRelayAllowed {
 		t.Fatalf("signed heartbeat relay admission: enrolled=%v other=%v", relayAllowed, otherRelayAllowed)
+	}
+
+	renewals := func() []string {
+		t.Helper()
+		events, err := s.ListAuditEvents(ctx, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result []string
+		for _, event := range events {
+			if event.Action == "relay.grant.renewed" && event.ResourceID == device.HostID {
+				result = append(result, event.ID+":"+string(event.After))
+			}
+		}
+		sort.Strings(result)
+		return result
+	}
+	before := renewals()
+	if len(before) != 1 {
+		t.Fatalf("expected one valid heartbeat renewal, got %d", len(before))
+	}
+	badPayload := deviceauth.HeartbeatPayload(device.SerialNumber, endpointID, fingerprint, timestamp, "unhealthy", discovery)
+	badBody, _ := json.Marshal(map[string]any{
+		"serial": device.SerialNumber, "endpoint_id": endpointID, "ssh_host_key_fingerprint": fingerprint,
+		"timestamp": timestamp, "service_status": "healthy", "discovery": discovery,
+		"signature": deviceauth.Sign(private, badPayload),
+	})
+	badReq := httptest.NewRequest(http.MethodPost, "/agents/heartbeat", strings.NewReader(string(badBody)))
+	badRes := httptest.NewRecorder()
+	router.ServeHTTP(badRes, badReq)
+	if badRes.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong-payload signature status = %d", badRes.Code)
+	}
+	after := renewals()
+	if strings.Join(before, "\n") != strings.Join(after, "\n") {
+		t.Fatal("invalid heartbeat changed relay renewal audit")
+	}
+	stillAllowed, err := s.RelayEndpointAllowed(ctx, endpointID)
+	if err != nil || !stillAllowed {
+		t.Fatalf("invalid heartbeat changed existing relay admission: allowed=%v err=%v", stillAllowed, err)
 	}
 
 	keysTime := time.Now().Unix()

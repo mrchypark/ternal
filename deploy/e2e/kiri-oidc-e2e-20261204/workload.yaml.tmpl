@@ -1,0 +1,311 @@
+# Prepared only. Render after the parent authorizes START and the shared
+# payload image is imported on Kiri. Secret and CA objects are provisioned
+# separately; no credentials or private keys belong in this template.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ternal-oidc-e2e-20261204
+  namespace: ternal-oidc-e2e-20261204
+  labels:
+    ternal.dev/run-id: kiri-oidc-e2e-20261204
+    ternal.dev/role: app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      ternal.dev/run-id: kiri-oidc-e2e-20261204
+      ternal.dev/role: app
+  template:
+    metadata:
+      labels:
+        ternal.dev/run-id: kiri-oidc-e2e-20261204
+        ternal.dev/role: app
+      annotations:
+        ternal.dev/expected-node-uid: 2386b3db-47b8-4161-a402-853a0fba6fe7
+        ternal.dev/review-head: 2a8e0596ab3f899f8241b888053583854ed22886
+        ternal.dev/api-binary-sha256: b9b072261d67948e59f13a4966e4fede8a1776afd78f118b1e5561f4daa82f00
+        ternal.dev/expected-image-digest: sha256:69a90c767a402f7ba56dd66e309d1c326228331c7057e5df0ab39391b6f115f8
+        ternal.dev/expected-image-config-sha256: de322b8b24b7073f95f0739ba87a5c91a22e7e440bb9288ef2d6582bf3f7669f
+        ternal.dev/caddy-image: docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: kiri
+      automountServiceAccountToken: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ternal-api
+          image: docker.io/library/ternal-kiri-payload@sha256:69a90c767a402f7ba56dd66e309d1c326228331c7057e5df0ab39391b6f115f8
+          imagePullPolicy: Never
+          command: ["/payload/work/ternal-api"]
+          env:
+            - {name: TERNAL_BIND, value: "127.0.0.1:3001"}
+            - {name: TERNAL_DATA_DIR, value: "/data/ternal"}
+            - {name: TERNAL_DATA_LOCAL, value: "0"}
+            - {name: TERNAL_DATA_MULTI_NODE, value: "0"}
+            - {name: TERNAL_DATA_CLUSTER_ID, value: "ternal-oidc-e2e-20261204"}
+            - {name: TERNAL_DATA_NODE_ID, value: "node-1"}
+            - {name: TERNAL_DATA_SCHEMA_VERSION, value: "1"}
+            - {name: TERNAL_DATA_BIND_ADDR, value: "127.0.0.1:0"}
+            - {name: TERNAL_DATA_PEER_ADDR, value: "127.0.0.1:0"}
+            - {name: TERNAL_DEV_HEADERS, value: "0"}
+            - {name: TERNAL_OIDC_ISSUER, value: "https://goauthy.goauthy-ternal-e2e-20261204.svc.cluster.local:8080"}
+            - {name: TERNAL_OIDC_CLIENT_ID, value: "ternal-kiri-e2e"}
+            - {name: TERNAL_OIDC_REDIRECT_URL, value: "https://ternal.ternal-oidc-e2e-20261204.svc.cluster.local:3000/auth/callback"}
+            - {name: TERNAL_OIDC_ADMIN_GROUP, value: "ternal-admins"}
+            - {name: TERNAL_OIDC_GROUPS_CLAIM, value: "groups"}
+            - {name: TERNAL_REQUIRE_DATA_ADMIN_TOKEN, value: "1"}
+            - {name: SSL_CERT_FILE, value: "/etc/local-ca/ca-certificates.crt"}
+          envFrom:
+            - secretRef:
+                name: ternal-oidc-e2e-runtime
+          ports:
+            - {name: api, containerPort: 3001, protocol: TCP}
+          startupProbe:
+            exec:
+              command: ["/bin/sh", "-ec", "curl --fail --silent --show-error --max-time 2 http://127.0.0.1:3001/health >/dev/null"]
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-ec", "curl --fail --silent --show-error --max-time 2 http://127.0.0.1:3001/ready >/dev/null"]
+            periodSeconds: 3
+          livenessProbe:
+            exec:
+              command: ["/bin/sh", "-ec", "curl --fail --silent --show-error --max-time 2 http://127.0.0.1:3001/health >/dev/null"]
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          resources:
+            requests: {cpu: "50m", memory: "64Mi"}
+            limits: {cpu: "500m", memory: "512Mi"}
+          volumeMounts:
+            - {name: data, mountPath: /data/ternal}
+            - {name: tmp, mountPath: /tmp}
+            - {name: oidc-ca, mountPath: /etc/local-ca, readOnly: true}
+        - name: tls-proxy
+          image: docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: tls, containerPort: 3000, protocol: TCP}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - {name: XDG_DATA_HOME, value: /data}
+            - {name: XDG_CONFIG_HOME, value: /config}
+          volumeMounts:
+            - {name: caddy-config, mountPath: /etc/caddy/Caddyfile, subPath: Caddyfile, readOnly: true}
+            - {name: tls, mountPath: /run/tls, readOnly: true}
+            - {name: caddy-data, mountPath: /data}
+            - {name: caddy-config-dir, mountPath: /config}
+            - {name: caddy-tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: "10m", memory: "32Mi"}
+            limits: {cpu: "200m", memory: "128Mi"}
+      volumes:
+        - name: data
+          emptyDir: {sizeLimit: 128Mi}
+        - name: tmp
+          emptyDir: {sizeLimit: 16Mi}
+        - name: oidc-ca
+          configMap:
+            name: ternal-oidc-e2e-ca
+            items:
+              - {key: ca-certificates.crt, path: ca-certificates.crt}
+        - name: caddy-config
+          configMap:
+            name: ternal-oidc-e2e-caddy
+        - name: tls
+          secret:
+            secretName: ternal-oidc-e2e-tls
+            defaultMode: 0440
+        - name: caddy-data
+          emptyDir: {sizeLimit: 16Mi}
+        - name: caddy-config-dir
+          emptyDir: {sizeLimit: 4Mi}
+        - name: caddy-tmp
+          emptyDir: {sizeLimit: 4Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ternal
+  namespace: ternal-oidc-e2e-20261204
+  labels:
+    ternal.dev/run-id: kiri-oidc-e2e-20261204
+spec:
+  type: ClusterIP
+  selector:
+    ternal.dev/run-id: kiri-oidc-e2e-20261204
+    ternal.dev/role: app
+  ports:
+    - {name: https, port: 3000, targetPort: tls, protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ternal-oidc-e2e-ingress-egress
+  namespace: ternal-oidc-e2e-20261204
+  labels:
+    ternal.dev/run-id: kiri-oidc-e2e-20261204
+spec:
+  podSelector:
+    matchLabels:
+      ternal.dev/run-id: kiri-oidc-e2e-20261204
+      ternal.dev/role: app
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              ternal.dev/run-id: kiri-oidc-e2e-20261204
+              ternal.dev/role: client
+      ports:
+        - {protocol: TCP, port: 3000}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: goauthy-ternal-e2e-20261204
+      ports:
+        - {protocol: TCP, port: 8080}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ternal-oidc-client
+  namespace: ternal-oidc-e2e-20261204
+  labels:
+    ternal.dev/run-id: kiri-oidc-e2e-20261204
+    ternal.dev/role: client
+  annotations:
+    ternal.dev/expected-node-uid: 2386b3db-47b8-4161-a402-853a0fba6fe7
+    ternal.dev/expected-image-digest: sha256:69a90c767a402f7ba56dd66e309d1c326228331c7057e5df0ab39391b6f115f8
+    ternal.dev/expected-image-config-sha256: de322b8b24b7073f95f0739ba87a5c91a22e7e440bb9288ef2d6582bf3f7669f
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: kiri
+  automountServiceAccountToken: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: test-client
+      image: docker.io/library/ternal-kiri-payload@sha256:69a90c767a402f7ba56dd66e309d1c326228331c7057e5df0ab39391b6f115f8
+      imagePullPolicy: Never
+      command: ["/bin/sh", "-ec", "exec sleep 1800"]
+      env:
+        - name: POD_UID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.uid
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        readOnlyRootFilesystem: true
+      volumeMounts:
+        - {name: test-client, mountPath: /test, readOnly: true}
+        - {name: user-credentials, mountPath: /run/oidc-users, readOnly: true}
+        - {name: rejection-contract, mountPath: /run/oidc-contract, readOnly: true}
+        - {name: ca, mountPath: /run/ca, readOnly: true}
+        - {name: scratch, mountPath: /work}
+        - {name: evidence, mountPath: /evidence}
+      resources:
+        requests: {cpu: "10m", memory: "32Mi"}
+        limits: {cpu: "200m", memory: "128Mi"}
+  volumes:
+    - name: test-client
+      configMap:
+        name: ternal-oidc-e2e-client
+        defaultMode: 0555
+    - name: user-credentials
+      secret:
+        secretName: goauthy-ternal-e2e-users
+        defaultMode: 0440
+    - name: rejection-contract
+      configMap:
+        name: goauthy-ternal-e2e-error-contract
+        items:
+          - {key: invalid-credentials-http-status, path: invalid-credentials-http-status}
+          - {key: invalid-credentials-marker, path: invalid-credentials-marker}
+          - {key: bad-interaction-http-status, path: bad-interaction-http-status}
+          - {key: bad-interaction-marker, path: bad-interaction-marker}
+    - name: ca
+      configMap:
+        name: ternal-oidc-e2e-ca
+        items:
+          - {key: ca-certificates.crt, path: ca-certificates.crt}
+    - name: scratch
+      emptyDir: {sizeLimit: 16Mi}
+    - name: evidence
+      emptyDir: {sizeLimit: 4Mi}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ternal-oidc-e2e-client-egress
+  namespace: ternal-oidc-e2e-20261204
+  labels:
+    ternal.dev/run-id: kiri-oidc-e2e-20261204
+spec:
+  podSelector:
+    matchLabels:
+      ternal.dev/run-id: kiri-oidc-e2e-20261204
+      ternal.dev/role: client
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              ternal.dev/run-id: kiri-oidc-e2e-20261204
+              ternal.dev/role: app
+      ports:
+        - {protocol: TCP, port: 3000}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: goauthy-ternal-e2e-20261204
+      ports:
+        - {protocol: TCP, port: 8080}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}

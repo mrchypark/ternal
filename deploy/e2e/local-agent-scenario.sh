@@ -11,11 +11,13 @@ done
 api_url=${TERNAL_API_URL%/}
 agent=${TERNAL_AGENT_BIN:-}
 transport=${TERNAL_TRANSPORT_BIN:-}
+cli=${TERNAL_CLI_BIN:-}
 state=${TERNAL_E2E_STATE_DIR:-}
 relay_url=${TERNAL_E2E_RELAY_URL:-}
 direct_address=${TERNAL_E2E_DIRECT_ADDRESS:-}
 [ -n "$agent" ] && [ -x "$agent" ] || { echo 'TERNAL_AGENT_BIN must name the verified public ternal-agent binary' >&2; exit 1; }
 [ -n "$transport" ] && [ -x "$transport" ] || { echo 'TERNAL_TRANSPORT_BIN must name the verified public pigeons binary' >&2; exit 1; }
+[ -n "$cli" ] && [ -x "$cli" ] || { echo 'TERNAL_CLI_BIN must name the matching ternalctl binary' >&2; exit 1; }
 [ -n "$state" ] && [ -d "$state" ] || { echo 'TERNAL_E2E_STATE_DIR must exist' >&2; exit 1; }
 [ -n "$relay_url" ] || { echo 'TERNAL_E2E_RELAY_URL is required' >&2; exit 1; }
 [ -n "$direct_address" ] || { echo 'TERNAL_E2E_DIRECT_ADDRESS is required' >&2; exit 1; }
@@ -104,8 +106,8 @@ run_agent() (
 )
 
 run_agent device-keygen >"$work/device-keygen.out"
-first_endpoint=$(HOME="$agent_home" XDG_CONFIG_HOME="$config_home" "$transport" endpoint-id | tr '[:upper:]' '[:lower:]')
-second_endpoint=$(HOME="$agent_home" XDG_CONFIG_HOME="$config_home" "$transport" endpoint-id | tr '[:upper:]' '[:lower:]')
+first_endpoint=$(HOME="$agent_home" "$cli" transport-identity)
+second_endpoint=$(HOME="$agent_home" "$cli" transport-identity)
 [ "$first_endpoint" = "$second_endpoint" ]
 printf '%s' "$first_endpoint" | grep -Eq '^[[:xdigit:]]{64}$'
 
@@ -182,7 +184,7 @@ jq -e --arg host "$host_id" 'any(.[]; .host_id == $host and .key_installed == tr
 
 client_home="$state/client-home"
 mkdir -p "$client_home"
-client_endpoint=$(HOME="$client_home" "$transport" endpoint-id | tr '[:upper:]' '[:lower:]')
+client_endpoint=$(HOME="$client_home" "$cli" transport-identity)
 grant_request=$(jq -nc --arg host "$host_id" --arg endpoint "$client_endpoint" '{host_id:$host,client_endpoint_id:$endpoint,ttl:300}')
 status=$(request POST /access/relay-grants "$work/user.headers" "$grant_request" "$work/relay-grant.json")
 [ "$status" = 201 ]
