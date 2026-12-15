@@ -53,9 +53,11 @@ test "$(yq '.spec.runtimeProfileRef.name' "$tmp/cr.yaml")" = ternal-profile
 test "$(yq '.spec.applicationProtocol' "$tmp/cr.yaml")" = rhiza-managed-request-append-only/v1
 test "$(yq '.spec.replicas' "$tmp/cr.yaml")" = 3
 test "$(yq '.spec.automaticRecovery' "$tmp/cr.yaml")" = OFF
+test "$(yq '[.spec.workload.podTemplate.spec.containers[0].env[] | select(.name=="TERNAL_GUARD_SERVICE")] | length' "$tmp/cr.yaml")" = 0
 for recovery in A B OFF; do
 	managed --set operator.guardOnly=true --set-string operator.automaticRecovery="$recovery" >"$tmp/guard.yaml"
 	test "$(yq "$cr | .spec.automaticRecovery" "$tmp/guard.yaml")" = "$recovery"
+	test "$(yq "$cr | .spec.workload.podTemplate.spec.containers[0].env[] | select(.name==\"TERNAL_GUARD_SERVICE\") | .value" "$tmp/guard.yaml")" = ternal
 	test "$(yq 'select(.kind=="NetworkPolicy") | .spec.ingress[0].from[0].podSelector.matchLabels."app.kubernetes.io/name"' "$tmp/guard.yaml")" = rhiza-operator
 	test "$(yq 'select(.kind=="NetworkPolicy") | .spec.ingress[0].from | length' "$tmp/guard.yaml")" = 1
 	if grep -Eq '^kind: (Service|HTTPRoute)$' "$tmp/guard.yaml"; then

@@ -320,6 +320,9 @@ func OpenFromEnv(ctx context.Context) (*Store, error) {
 		}
 		app, err = managedruntime.OpenAppFromEnvironment(ctx)
 	} else {
+		if _, present := os.LookupEnv("TERNAL_GUARD_SERVICE"); present {
+			return nil, fmt.Errorf("TERNAL_GUARD_SERVICE requires a managed identity")
+		}
 		config, configErr := rhizaConfigFromEnv(dir)
 		if configErr != nil {
 			return nil, configErr
@@ -375,6 +378,12 @@ func matchManagedStorage(p operator.V1Alpha2RuntimeProfile) error {
 	}
 	if c.Provider == "azure" && s.ObjStoreAzureStorageAccount != c.Azure.Account {
 		return fmt.Errorf("managed Azure account differs from Ternal configuration")
+	}
+	// Offline Helm rendering cannot inspect the private profile. Bind its
+	// guard to the exact Service for which the chart restricts probe traffic.
+	service, guarded := os.LookupEnv("TERNAL_GUARD_SERVICE")
+	if guarded != (p.GuardOnly != nil) || (guarded && (service == "" || service != p.GuardOnly.Service)) {
+		return fmt.Errorf("managed GuardOnly service differs from Ternal configuration")
 	}
 	if p.GuardOnly != nil {
 		if p.GuardOnly.Version != operator.GuardOnlyVersion || p.GuardOnly.SQLSecret != nil || p.GuardOnly.Policy.AllowDataLoss {

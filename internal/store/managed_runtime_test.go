@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -67,7 +68,20 @@ func TestGuardProbeRouting(t *testing.T) {
 	}
 }
 
+func TestGuardServiceRejectsDirectMode(t *testing.T) {
+	t.Setenv("RHIZA_APP_MODE", "direct")
+	t.Setenv("TERNAL_GUARD_SERVICE", "ternal")
+	t.Setenv("TERNAL_DATA_DIR", t.TempDir())
+	if s, err := OpenFromEnv(t.Context()); err == nil {
+		s.Close()
+		t.Fatal("guard binding started a direct writer")
+	} else if !strings.Contains(err.Error(), "TERNAL_GUARD_SERVICE") {
+		t.Fatal(err)
+	}
+}
+
 func TestManagedGuardStorageBinding(t *testing.T) {
+	t.Setenv("TERNAL_GUARD_SERVICE", "ternal")
 	t.Setenv("TERNAL_OBJECT_STORE_BUCKET", "archive")
 	t.Setenv("TERNAL_OBJECT_STORE_ENDPOINT", "s3.invalid:9000")
 	t.Setenv("TERNAL_OBJECT_STORE_PREFIX", "managed/fixture")
@@ -78,7 +92,7 @@ func TestManagedGuardStorageBinding(t *testing.T) {
 	p := operator.V1Alpha2RuntimeProfile{
 		ApplicationProtocol: "rhiza-managed-request-append-only/v1",
 		EmbeddedRuntime:     true,
-		GuardOnly:           &operator.V1Alpha2GuardOnlyProfile{Version: operator.GuardOnlyVersion},
+		GuardOnly:           &operator.V1Alpha2GuardOnlyProfile{Version: operator.GuardOnlyVersion, Service: "ternal"},
 	}
 	p.Storage.ObjStoreProvider = "s3"
 	p.Storage.ObjStoreBucket = "archive"
@@ -89,7 +103,29 @@ func TestManagedGuardStorageBinding(t *testing.T) {
 	if err := matchManagedStorage(p); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("ordinary chart", func(t *testing.T) {
+		t.Setenv("TERNAL_GUARD_SERVICE", "")
+		if err := os.Unsetenv("TERNAL_GUARD_SERVICE"); err != nil {
+			t.Fatal(err)
+		}
+		if matchManagedStorage(p) == nil {
+			t.Fatal("ordinary chart accepted guarded profile")
+		}
+		ordinary := p
+		ordinary.GuardOnly = nil
+		if err := matchManagedStorage(ordinary); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("empty service", func(t *testing.T) {
+		t.Setenv("TERNAL_GUARD_SERVICE", "")
+		if matchManagedStorage(p) == nil {
+			t.Fatal("empty expected service accepted")
+		}
+	})
 	for name, mutate := range map[string]func(*operator.V1Alpha2RuntimeProfile){
+		"wrong service":   func(p *operator.V1Alpha2RuntimeProfile) { p.GuardOnly.Service = "unrelated" },
+		"missing guard":   func(p *operator.V1Alpha2RuntimeProfile) { p.GuardOnly = nil },
 		"physical prefix": func(p *operator.V1Alpha2RuntimeProfile) { p.Storage.ObjStorePrefix += "/generation" },
 		"reused token":    func(p *operator.V1Alpha2RuntimeProfile) { p.Storage.AdminToken = strings.Repeat("t", 32) },
 		"weak token":      func(p *operator.V1Alpha2RuntimeProfile) { p.Storage.AdminToken = "weak" },

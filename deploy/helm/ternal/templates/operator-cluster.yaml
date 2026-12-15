@@ -88,6 +88,9 @@ spec:
               - {name: oidc-ca, mountPath: /etc/local-ca, readOnly: true}
             {{- end }}
             env:
+              {{- if .Values.operator.guardOnly }}
+              - {name: TERNAL_GUARD_SERVICE, value: {{ .Release.Name | quote }}}
+              {{- end }}
               {{- if $ca }}
               - {name: SSL_CERT_FILE, value: /etc/local-ca/ca-certificates.crt}
               {{- end }}
