@@ -154,6 +154,23 @@ for required in \
 done
 
 for rendered in "$tmp/standalone-durable.yaml" "$tmp/ha.yaml"; do
+	# Explicit env must win over stale Secret values on both SDK voter paths.
+	yq 'select(.kind=="Deployment" or .kind=="StatefulSet") | .spec.template.spec.containers[] | select(.name=="ternal-api")' "$rendered" >"$tmp/voter.yaml"
+	[ "$(yq '.env | length' "$tmp/voter.yaml")" = "$(yq '.env | map(.name) | unique | length' "$tmp/voter.yaml")" ]
+	[ "$(yq '.args | length' "$tmp/voter.yaml")" = 0 ]
+	yq '.env | map({"key": .name, "value": .value}) | from_entries' "$tmp/voter.yaml" >"$tmp/voter-env.yaml"
+	[ "$(yq '.TERNAL_DATA_LOCAL' "$tmp/voter-env.yaml")" = 0 ]
+	[ "$(yq '.TERNAL_OBJECT_STORE_DURABILITY' "$tmp/voter-env.yaml")" = before-ack ]
+	[ "$(yq '.TERNAL_OBJECT_STORE_BUCKET' "$tmp/voter-env.yaml")" = "$(yq 'select(.kind=="ConfigMap") | .data.TERNAL_OBJECT_STORE_BUCKET' "$rendered")" ]
+	[ "$(yq '.TERNAL_OBJECT_STORE_PREFIX' "$tmp/voter-env.yaml")" = "$(yq 'select(.kind=="ConfigMap") | .data.TERNAL_OBJECT_STORE_PREFIX' "$rendered")" ]
+	if [ "$rendered" = "$tmp/ha.yaml" ]; then
+		[ "$(yq '.TERNAL_DATA_MULTI_NODE' "$tmp/voter-env.yaml")" = 1 ]
+		[ "$(yq '.env[] | select(.name=="TERNAL_DATA_CLUSTER_MEMBERS") | .valueFrom.secretKeyRef.name' "$tmp/voter.yaml")" = ternal-runtime ]
+	else
+		[ "$(yq '.TERNAL_DATA_MULTI_NODE' "$tmp/voter-env.yaml")" = 0 ]
+		[ "$(yq '.TERNAL_DATA_CLUSTER_MEMBERS' "$tmp/voter-env.yaml")" = '' ]
+		[ "$(yq 'select(.kind=="Deployment") | .spec.strategy.type' "$rendered")" = Recreate ]
+	fi
 	grep -q 'name: TERNAL_TRUST_ANCHOR_CONFIGMAP' "$rendered"
 	grep -q 'value: "ternal-trust-floor"' "$rendered"
 	grep -q 'name: TERNAL_TRUST_ANCHOR_NAMESPACE' "$rendered"

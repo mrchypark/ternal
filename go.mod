@@ -1,6 +1,6 @@
 module github.com/mrchypark/ternal
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/coreos/go-oidc/v3 v3.22.0
@@ -9,7 +9,7 @@ require (
 	github.com/go-kit/log v0.2.1
 	github.com/google/uuid v1.6.0
 	github.com/mrchypark/elysdui v0.22.4
-	github.com/mrchypark/rhiza v0.30.3
+	github.com/mrchypark/rhiza v0.30.4
 	github.com/thanos-io/objstore v0.0.0-20261120121752-6b4540136f59
 	golang.org/x/crypto v0.61.0
 	golang.org/x/oauth2 v0.38.0
@@ -81,8 +81,8 @@ require (
 	github.com/mrchypark/latticedb-go v0.17.0 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/mwitkow/go-conntrack v0.0.0-20190716064945-2f068394615f // indirect
-	github.com/ncruces/go-sqlite3 v0.35.3 // indirect
-	github.com/ncruces/go-sqlite3-wasm/v3 v3.2.35304 // indirect
+	github.com/ncruces/go-sqlite3 v0.39.0 // indirect
+	github.com/ncruces/go-sqlite3-wasm/v6 v6.8.35500 // indirect
 	github.com/ncruces/julianday v1.0.0 // indirect
 	github.com/pandatix/go-abnf v0.5.5 // indirect
 	github.com/philhofer/fwd v1.2.1 // indirect

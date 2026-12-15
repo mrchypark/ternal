@@ -29,12 +29,12 @@ func TestRhizaUpgradeFixture(t *testing.T) {
 		t.Fatal("unknown upgrade fixture phase")
 	}
 	wantVersion := os.Getenv("TERNAL_UPGRADE_EXPECTED_VERSION")
-	if wantVersion != "v0.21.2" && wantVersion != "v0.30.3" {
+	if wantVersion != "v0.21.2" && wantVersion != "v0.30.4" {
 		t.Fatal("fixture requires an exact supported dependency version")
 	}
 	build, ok := debug.ReadBuildInfo()
-	if !ok || build.GoVersion != "go1.27.4" {
-		t.Fatal("fixture was not built with Go 1.27.4")
+	if !ok || build.GoVersion != "go1.27.5" {
+		t.Fatal("fixture was not built with Go 1.27.5")
 	}
 	found := false
 	for _, dependency := range build.Deps {

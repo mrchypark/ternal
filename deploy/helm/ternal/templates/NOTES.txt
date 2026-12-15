@@ -8,10 +8,10 @@ OIDC MODE: external ({{ .Values.oidc.issuer }})
 {{- end }}
 
 DATA MODE: {{ default "standalone" .Values.data.mode }}
-{{- if (default dict .Values.data.singleNode).enabled }}
+{{- if and (eq (default "standalone" .Values.data.mode) "standalone") .Values.data.objectStore.provider }}
   Durable single embedded voter, not HA or Local. No restore init is needed:
   the API opens the SDK, restores the archive if needed, then gates readiness.
-  OnDelete disables automatic rolling updates, not automatic node-loss recovery.
+  Recreate prevents overlapping rollout replicas, but is not writer fencing.
   Apply the external trust guard with --data-mode=standalone and
   --standalone-workload-name={{ .Release.Name }} before creating this workload.
   The replica cap is not fencing. Verify the old writer has stopped, or fence
@@ -38,7 +38,7 @@ DATA MODE: {{ default "standalone" .Values.data.mode }}
   Three embedded voters use emptyDir-backed local WAL and identity state, the
   {{ .Release.Name }}-data headless Service, fixed Secret-backed membership,
   and shared Rhiza-certified object storage.
-  OnDelete prevents automatic pod replacement. With Rhiza 0.21, deleting a pod
+  OnDelete prevents automatic rolling updates. Deleting a pod
   loses its local voter state and requires fenced replacement/recovery, not an
   ordinary restart. Do not delete voters as a rolling upgrade procedure.
 {{- end }}

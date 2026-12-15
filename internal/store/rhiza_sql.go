@@ -559,8 +559,11 @@ func rhizaConfigFromEnv(dataDir string) (rhiza.Config, error) {
 	} else if len(members) != 0 || expectedMemberIDs != "" {
 		return rhiza.Config{}, fmt.Errorf("HA member configuration requires TERNAL_DATA_MULTI_NODE=1")
 	}
-	if multiNode != "1" && requireTrustAnchor() && os.Getenv("TERNAL_OBJECT_STORE_DURABILITY") != "before-ack" {
-		return rhiza.Config{}, fmt.Errorf("standalone object-store mode requires explicit before-ack durability")
+	// A quorum can survive a single voter failure, but it cannot replace the
+	// archive after all ephemeral data directories are lost. In either voter
+	// topology, let Rhiza gate acknowledgements on archive persistence.
+	if requireTrustAnchor() && os.Getenv("TERNAL_OBJECT_STORE_DURABILITY") != string(rhiza.ObjectStoreDurabilityBeforeAck) {
+		return rhiza.Config{}, fmt.Errorf("object-store mode requires explicit before-ack durability")
 	}
 	clusterID := envOr("TERNAL_DATA_CLUSTER_ID", "ternal")
 	nodeID := envOr("TERNAL_DATA_NODE_ID", "node-1")

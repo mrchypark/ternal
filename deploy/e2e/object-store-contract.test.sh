@@ -9,19 +9,19 @@ esac
 case $(basename "$0") in
   go)
     case "$1:${2-}" in
-      version:) printf '%s\n' 'go version go1.27.4 mock' ;;
+      version:) printf '%s\n' 'go version go1.27.5 mock' ;;
       version:-m)
-        printf '%s: go1.27.4\n' "$3"
+        printf '%s: go1.27.5\n' "$3"
         case $(basename "$3") in
           old.test) printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.21.2\th1:q1bAEo2pHpm7dBpSEGWZ4VjbQk++dtB62sB8BKu7dn0=\n' ;;
-          new.test) printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.30.3\th1:CbTdHnJrcQjpvkzvhcvwAq9G2ln7Wup3DnGVKShErWg=\n' ;;
+          new.test) printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.30.4\th1:qg7BERhBbhT5n8Rbeu1lUe3ks9DgzbqCDC6/tuqykEU=\n' ;;
           *) exit 64 ;;
         esac
         ;;
       env:GOMODCACHE|env:GOCACHE) printf '%s\n' "$CONTRACT_MOCK_DIR/cache" ;;
       mod:download)
-        [ "${3-}" = -json ] && [ "${4-}" = github.com/mrchypark/rhiza@v0.30.3 ] || exit 64
-        printf '%s\n' '{"Path":"github.com/mrchypark/rhiza","Version":"v0.30.3","Sum":"h1:CbTdHnJrcQjpvkzvhcvwAq9G2ln7Wup3DnGVKShErWg=","GoModSum":"h1:USsyKNozfdR8dvhkyBMtndjy7zZKSfeBgzoouAvw5lY="}'
+        [ "${3-}" = -json ] && [ "${4-}" = github.com/mrchypark/rhiza@v0.30.4 ] || exit 64
+        printf '%s\n' '{"Path":"github.com/mrchypark/rhiza","Version":"v0.30.4","Sum":"h1:qg7BERhBbhT5n8Rbeu1lUe3ks9DgzbqCDC6/tuqykEU=","GoModSum":"h1:hu5Mzh7ZL/Qa2252yh/bPiwa3qp50jX/V8UHLrpHjZ4="}'
         exit 0
         ;;
       test:*)
@@ -58,13 +58,13 @@ case $(basename "$0") in
     ;;
   old.test|new.test)
     case "$(basename "$0"):$TERNAL_UPGRADE_PHASE:$TERNAL_UPGRADE_EXPECTED_VERSION" in
-      old.test:seed:v0.21.2|new.test:verify:v0.30.3) ;;
+      old.test:seed:v0.21.2|new.test:verify:v0.30.4) ;;
       *) exit 64 ;;
     esac
     cold=false
     [ "${TERNAL_UPGRADE_COLD:-0}" != 1 ] || cold=true
     printf '%s\n' '=== RUN   TestRhizaUpgradeFixture' \
-      "    rhiza_upgrade_test.go:99: Ternal fixture $TERNAL_UPGRADE_PHASE passed: dependency=$TERNAL_UPGRADE_EXPECTED_VERSION Go=go1.27.4 cold=$cold" \
+      "    rhiza_upgrade_test.go:99: Ternal fixture $TERNAL_UPGRADE_PHASE passed: dependency=$TERNAL_UPGRADE_EXPECTED_VERSION Go=go1.27.5 cold=$cold" \
       '--- PASS: TestRhizaUpgradeFixture (0.01s)' PASS
     exit 0
     ;;
@@ -284,10 +284,10 @@ trap 'exit 143' TERM HUP
 
 write_valid_log() {
   printf '%s\n' '=== RUN   TestRhizaUpgradeFixture' \
-    "    rhiza_upgrade_test.go:99: Ternal fixture $2 passed: dependency=$3 Go=go1.27.4 cold=$4" \
+    "    rhiza_upgrade_test.go:99: Ternal fixture $2 passed: dependency=$3 Go=go1.27.5 cold=$4" \
     '--- PASS: TestRhizaUpgradeFixture (0.01s)' PASS > "$1"
 }
-for spec in seed:v0.21.2:false verify:v0.30.3:false verify:v0.30.3:true; do
+for spec in seed:v0.21.2:false verify:v0.30.4:false verify:v0.30.4:true; do
   phase=${spec%%:*}
   rest=${spec#*:}
   version=${rest%%:*}
@@ -301,12 +301,12 @@ printf '%s\n' '=== RUN   TestRhizaUpgradeFixture' '--- SKIP: TestRhizaUpgradeFix
 write_valid_log "$tmp/wrong-phase.log" verify v0.21.2 false
 write_valid_log "$tmp/wrong-version.log" seed v0.29.0 false
 write_valid_log "$tmp/wrong-cold.log" seed v0.21.2 true
-printf '%s\n' '    rhiza_upgrade_test.go:99: Ternal fixture seed passed: dependency=v0.21.2 Go=go1.27.4 cold=false' '--- PASS: TestOtherFixture (0.01s)' PASS > "$tmp/wrong-name.log"
+printf '%s\n' '    rhiza_upgrade_test.go:99: Ternal fixture seed passed: dependency=v0.21.2 Go=go1.27.5 cold=false' '--- PASS: TestOtherFixture (0.01s)' PASS > "$tmp/wrong-name.log"
 for invalid in empty no-test skip wrong-phase wrong-version wrong-cold wrong-name; do
   if sh "$runner" --check-fixture "$tmp/$invalid.log" seed v0.21.2 false; then printf 'invalid fixture accepted: %s\n' "$invalid" >&2; exit 1; fi
 done
 write_valid_log "$tmp/stale-version.log" verify v0.30.1 false
-if sh "$runner" --check-fixture "$tmp/stale-version.log" verify v0.30.3 false; then printf '%s\n' 'stale dependency version accepted' >&2; exit 1; fi
+if sh "$runner" --check-fixture "$tmp/stale-version.log" verify v0.30.4 false; then printf '%s\n' 'stale dependency version accepted' >&2; exit 1; fi
 printf '%s\n' 'upgrade fixture pass/skip/sentinel gates PASS'
 
 mkdir "$tmp/bin"
@@ -374,7 +374,7 @@ for specification in s3:healthy:0 gcs:healthy:0 azure:healthy:0 s3:emulator-exit
   fi
   if grep -Fx 'network rm bridge' "$directory/calls" >/dev/null; then exit 1; fi
   if [ "$scenario" = healthy ]; then
-    for marker in 'suite=normal' 'suite=race' 'upgrade=v0.21.2-to-v0.30.3 mode=warm' 'upgrade=v0.21.2-to-v0.30.3 mode=cold'; do
+    for marker in 'suite=normal' 'suite=race' 'upgrade=v0.21.2-to-v0.30.4 mode=warm' 'upgrade=v0.21.2-to-v0.30.4 mode=cold'; do
       grep -Fx "provider=$provider $marker PASS" "$directory/output.log" >/dev/null
     done
     case "$provider" in s3) port=4566 ;; gcs) port=4588 ;; azure) port=4577 ;; esac

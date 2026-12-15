@@ -90,7 +90,7 @@
 {{- end -}}
 
 {{/* Public configuration is direct env: an old runtime Secret cannot redirect it. */}}
-{{- define "ternal.singleNodeEnv" -}}
+{{- define "ternal.voterEnv" -}}
 {{- $config := include (print .Template.BasePath "/configmap.yaml") . | fromYaml -}}
 {{- range $name, $value := $config.data }}
 - name: {{ $name }}
@@ -98,6 +98,7 @@
 {{- end }}
 - name: TERNAL_DATA_LOCAL
   value: "0"
+{{- if ne .Values.data.mode "ha" }}
 - name: TERNAL_DATA_MULTI_NODE
   value: "0"
 - name: TERNAL_DATA_NODE_ID
@@ -110,6 +111,7 @@
   value: "127.0.0.1:0"
 - name: TERNAL_DATA_PEER_ADDR
   value: "127.0.0.1:0"
+{{- end }}
 - name: TERNAL_OBJECT_STORE_DIR
   value: ""
 - name: TERNAL_OPERATOR_BIND
@@ -193,6 +195,12 @@
 {{- $singleNodeEnabled := $singleNode.enabled | default false -}}
 {{- $operator := default dict .Values.operator -}}
 {{- $operatorEnabled := $operator.enabled | default false -}}
+{{- if .Release.IsUpgrade -}}
+{{- $otherKind := ternary "StatefulSet" "Deployment" (eq $dataMode "standalone") -}}
+{{- if (lookup "apps/v1" $otherKind .Release.Namespace .Release.Name) -}}
+{{- fail "data mode is immutable across workload kinds; create a new Helm release for a greenfield cluster" -}}
+{{- end -}}
+{{- end -}}
 {{- if and (not $imageDigest) (eq $imageTag "latest") -}}
 {{- fail "image.tag must not be latest; use an immutable build tag" -}}
 {{- end -}}
@@ -251,7 +259,7 @@
 {{- $haMode := eq $dataMode "ha" -}}
 {{- $localMode := eq $dataMode "local" -}}
 {{- $local := default dict $data.local -}}
-{{- $singleNodeEnabled := (default dict $data.singleNode).enabled | default false -}}
+{{- $durableVoter := and (not $localMode) $data.objectStore.provider -}}
 {{- $ha := default dict $data.ha -}}
 {{- $trustAnchor := default "" $data.trustAnchorConfigMap -}}
 {{- $operatorEnabled := (default dict .Values.operator).enabled | default false -}}
@@ -362,14 +370,14 @@ containers:
           name: {{ include "ternal.dataConfigMapName" . }}
       - secretRef:
           name: {{ $secretName }}
-    {{- if or $haMode $trustAnchor $operatorEnabled $localMode $singleNodeEnabled $caConfigMap (eq $data.objectStore.provider "azure") }}
+    {{- if or $haMode $trustAnchor $operatorEnabled $localMode $durableVoter $caConfigMap }}
     env:
       {{- if $caConfigMap }}
       - name: SSL_CERT_FILE
         value: /etc/local-ca/ca-certificates.crt
       {{- end }}
-      {{- if $singleNodeEnabled }}
-      {{- include "ternal.singleNodeEnv" . | nindent 6 }}
+      {{- if $durableVoter }}
+      {{- include "ternal.voterEnv" . | nindent 6 }}
       {{- else if $localMode }}
       {{- include "ternal.localDataEnv" . | nindent 6 }}
       - name: TERNAL_REQUIRE_DATA_ADMIN_TOKEN
@@ -381,9 +389,6 @@ containers:
         value: {{ $trustAnchor | quote }}
       - name: TERNAL_TRUST_ANCHOR_NAMESPACE
         value: {{ .Release.Namespace | quote }}
-      {{- end }}
-      {{- if and (not $localMode) (not $singleNodeEnabled) }}
-      {{- include "ternal.azurePublicEnv" . | nindent 6 }}
       {{- end }}
       {{- if $haMode }}
       - name: TERNAL_DATA_MULTI_NODE

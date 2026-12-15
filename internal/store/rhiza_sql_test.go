@@ -37,6 +37,38 @@ func TestDurableStandaloneRequiresExplicitBeforeAckBeforeMutation(t *testing.T) 
 	}
 }
 
+func TestDurableHARequiresExplicitBeforeAckBeforeMutation(t *testing.T) {
+	const clusterID = "ternal-ha"
+	t.Setenv("TERNAL_DATA_LOCAL", "0")
+	t.Setenv("TERNAL_DATA_MULTI_NODE", "1")
+	t.Setenv("TERNAL_DATA_CLUSTER_ID", clusterID)
+	t.Setenv("TERNAL_DATA_NODE_ID", "ternal-1")
+	t.Setenv("TERNAL_DATA_ADMIN_TOKEN", haAdminToken)
+	t.Setenv("TERNAL_DATA_CLUSTER_MEMBERS", encodeJSON(t, haCredentials(t, clusterID, haTokens())))
+	t.Setenv("TERNAL_OBJECT_STORE_PROVIDER", "s3")
+	t.Setenv("TERNAL_OBJECT_STORE_BUCKET", "durable-ha")
+	for _, durability := range []string{"", "async", "unknown"} {
+		t.Run("durability="+durability, func(t *testing.T) {
+			t.Setenv("TERNAL_OBJECT_STORE_DURABILITY", durability)
+			dir := filepath.Join(t.TempDir(), "must-not-exist")
+			if _, err := Open(t.Context(), dir); err == nil || !strings.Contains(err.Error(), "explicit before-ack") {
+				t.Fatalf("expected HA durability rejection, got %v", err)
+			}
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatal("unsafe HA configuration mutated DataDir")
+			}
+		})
+	}
+	t.Setenv("TERNAL_OBJECT_STORE_DURABILITY", "before-ack")
+	c, err := rhizaConfigFromEnv(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Local || len(c.Members) != 3 || c.ObjStoreDurability != rhiza.ObjectStoreDurabilityBeforeAck || c.ObjStoreBucket != "durable-ha" {
+		t.Fatal("durable HA did not select three Rhiza voters with before-ack storage")
+	}
+}
+
 func TestDurableStandaloneConfigKeepsSingleVoterAndRejectsStaleHA(t *testing.T) {
 	for _, name := range []string{"TERNAL_DATA_CLUSTER_MEMBERS", "TERNAL_DATA_EXPECTED_MEMBER_IDS", "TERNAL_DATA_ADMIN_TOKEN", "TERNAL_REQUIRE_DATA_ADMIN_TOKEN", "TERNAL_OBJECT_STORE_DIR", "TERNAL_OBJECT_STORE_ENDPOINT"} {
 		t.Setenv(name, "")

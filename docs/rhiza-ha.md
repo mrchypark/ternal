@@ -2,7 +2,7 @@
 
 ## Supported runtime
 
-Ternal uses Rhiza v0.30.3 and Go 1.27.4. `data.mode=ha` runs exactly three
+Ternal uses Rhiza v0.30.4 and Go 1.27.5. `data.mode=ha` runs exactly three
 embedded voters with `emptyDir` and a shared object store. It does not create a
 PVC. `before-ack` is required, so a successful write acknowledgement depends
 on archive persistence.
@@ -23,7 +23,7 @@ verified old runtime, then import it into a fresh cluster if migration is
 required.
 
 SQL policy 7 is not a native catalog version. Ternal's ordinary SQL-only SDK
-path also opens the LatticeDB backing catalog. Rhiza v0.30.3 uses LatticeDB Go
+path also opens the LatticeDB backing catalog. Rhiza v0.30.4 uses LatticeDB Go
 v0.17.0. Its new native catalogs are rejected by the upstream v0.16.1 runtime.
 This does not establish SQL-row corruption or the exact rewrite point
 of an existing Ternal DataDir. Qualification must use a fresh DataDir and new
@@ -42,9 +42,9 @@ recovery. Unknown holder, trust, or archive continuity is a stop condition.
 
 ## Operator is unavailable
 
-Rhiza v0.30.3 provides a managed v1alpha2 Operator contract, but this chart
+Rhiza v0.30.4 provides a managed v1alpha2 Operator contract, but this chart
 does not render that contract. The historical v0.20-era Operator path is not
-qualified with the embedded v0.30.3 SDK, so `operator.enabled=true` fails at render time.
+qualified with the embedded v0.30.4 SDK, so `operator.enabled=true` fails at render time.
 This is a fail-closed qualification boundary, not a claim that every legacy
 handler call is broken. The legacy image pin remains inert chart data.
 
@@ -66,6 +66,25 @@ The ordinary HA SDK deployment remains available with `operator.enabled=false`:
       --set-string data.trustAnchorConfigMap=ternal-trust \
       --set-string serviceAccountName=ternal-runtime \
       --set-string secrets.existingSecret=ternal-secrets
+
+## What a restore requires
+
+Keep the Rhiza object-store provider, endpoint, bucket/container, prefix,
+cluster ID, and trust-anchor binding unchanged across recovery. Preserve
+application credentials and encryption keys separately. An empty data volume
+is not permission to initialize a different cluster over the same archive.
+
+* Durable standalone: fence the old writer first. Reopen the same archive
+  with an empty DataDir and the existing anchor. Rhiza checks the checkpoint
+  and replays the archived history. Verify readiness and previously committed
+  records before resuming traffic.
+* HA: a quorum and an archive protect against different failures. A loss of
+  voter identity or quorum needs a separately qualified Rhiza membership or
+  disaster recovery procedure. Scaling replicas or switching modes is not
+  that procedure. Do not delete surviving voters to force a cold start.
+
+The Ternal provider contract exercises graceful reopen and empty-cache
+restore with the embedded SDK, not simultaneous loss of three voters.
 
 ## Local and durable standalone boundary
 

@@ -94,7 +94,7 @@ or actual Kubernetes admission execution. Those require their own evidence.
 ## True Local mode (seeded archive)
 
 Ternal's explicit `data.mode=local` / `TERNAL_DATA_LOCAL=1` path uses the
-published Rhiza v0.30.3 `Local:true` SDK. It has one writer, no voter listeners,
+published Rhiza v0.30.4 `Local:true` SDK. It has one writer, no voter listeners,
 no peer membership, and no Operator. The existing `standalone` mode still runs
 one embedded voter with `Local:false`; HA still runs three voters. None of
 their defaults change.
@@ -218,7 +218,7 @@ requirements; this command does not implement the SDK's empty-archive adoption.
 Read-only preflight downloads verification evidence before the SDK restore, so
 it is not a download-avoidance optimization or a typed staging handoff.
 
-Rhiza v0.30.3 requires Go 1.27.4 and keeps Local archive format 2. Ternal does
+Rhiza v0.30.4 requires Go 1.27.5 and keeps Local archive format 2. Ternal does
 not migrate, adopt, or downgrade archives. The Local path remains one writer,
 object-store backed, and fail-closed when holder, trust state, or archive
 continuity is uncertain. The cumulative [Rhiza v0.27.4-to-v0.27.7 changes](https://github.com/mrchypark/rhiza/compare/v0.27.4...v0.27.7)
@@ -227,7 +227,7 @@ safety changes, not a Ternal production-cloud recovery qualification.
 
 The subsequent [Rhiza v0.28.0 release](https://github.com/mrchypark/rhiza/releases/tag/v0.28.0)
 introduced LatticeDB Go v0.17.0 with a new native catalog format, retained by
-v0.29.0, v0.30.0, v0.30.1, v0.30.2, and v0.30.3. Ternal's ordinary
+v0.29.0, v0.30.0, v0.30.1, v0.30.2, v0.30.3, and v0.30.4. Ternal's ordinary
 SQL-only materializer also opens that backing catalog; SQL policy 7 and Local
 archive format 2 do not establish native-file compatibility. This is not
 evidence of SQL-row corruption. Use a fresh DataDir and new object-store prefix
@@ -244,7 +244,10 @@ released with a fresh bounded context, and startup admission has a five-second
 grace beyond the publisher lease. Rhiza v0.30.2 and v0.30.3 retain that fix and
 add LocalArchive sync, optimistic CAS, and bounded local-GC changes; Ternal
 still requires its own cold-reopen qualification and does not establish a
-recovery-time SLO.
+recovery-time SLO. [Rhiza v0.30.4](https://github.com/mrchypark/rhiza/releases/tag/v0.30.4)
+updates the embedded SQLite driver to v0.39.0 and allows pre-freeze
+checkpoints during quorum drain. Neither requires a second backup engine
+or a Ternal-specific archive format.
 
 ## Identity, rollback, and retention
 
