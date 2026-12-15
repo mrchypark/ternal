@@ -32,7 +32,7 @@ def controller($pod):
       uses($ps)+" || (oldObject != null && "+uses("oldObject."+$path)+")"+
       (if $pod then "" else " || (request.resource.resource == 'deployments' && object.metadata.name == 'rhiza-operator')" end))}];
     [
-      "request.userInfo.username == 'system:serviceaccount:kube-system:"+$actor+"' && request.subResource == '' && request.resource.resource == '"+(if $pod then "pods" else "replicasets" end)+"' && "+uses($ps),
+      "request.userInfo.username == 'system:serviceaccount:kube-system:"+$actor+"' && (!has(request.subResource) || request.subResource == '') && request.resource.resource == '"+(if $pod then "pods" else "replicasets" end)+"' && "+uses($ps),
       "has(object.metadata.ownerReferences) && object.metadata.ownerReferences.size() == 1 && object.metadata.ownerReferences.all(o, o.controller == true && o.apiVersion == 'apps/v1' && o.uid != '' && "+$owner+")",
       $meta+".labels['app.kubernetes.io/name'] == 'rhiza-operator' && !has("+$ps+".initContainers) && !has("+$ps+".ephemeralContainers) && !has("+$ps+".hostNetwork) && !has("+$ps+".hostPID) && !has("+$ps+".hostIPC) && !has("+$ps+".hostAliases) && !has("+$ps+".dnsConfig) && "+$ps+".dnsPolicy == 'ClusterFirst' && !has("+$ps+".shareProcessNamespace) && !has("+$ps+".runtimeClassName)",
       $ps+".securityContext.runAsNonRoot && "+$ps+".securityContext.fsGroup == 65532 && "+$ps+".securityContext.seccompProfile.type == 'RuntimeDefault' && !has("+$ps+".securityContext.sysctls)",

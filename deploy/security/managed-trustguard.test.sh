@@ -28,6 +28,7 @@ render "$tmp/profile" >"$tmp/out"
 jq -e '([.items[] | select(.kind=="ValidatingAdmissionPolicy" and (.metadata.name | startswith("ternal-trustguard-api-"))) |
     .spec.validations | map(.expression) | join(" ") |
     select(contains("rhiza-prepare-identity") and contains("rhiza-await-bootstrap-plan") and
+      ([scan("string[(]variables[.]clusterUID[)]")]|length)==2 and
       contains("request.userInfo.username") and contains("--verify-guard-pin-access") and
       contains("variables.localInitContainers.size() == 2") and contains("rhiza-managed-host"))] | length)==2
     and (tostring|contains("test-non-disclosure")|not)
