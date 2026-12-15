@@ -2,7 +2,7 @@
 {{- $dataMode := default "standalone" $data.mode -}}
 {{- $haMode := eq $dataMode "ha" -}}
 {{- $localMode := eq $dataMode "local" -}}
-{{- if or $haMode $localMode -}}
+{{- if and (or $haMode $localMode) (not .Values.operator.enabled) -}}
 {{- include "ternal.workloadValidations" . -}}
 {{- $dataIdentity := include "ternal.dataIdentity" . -}}
 {{- with (lookup "apps/v1" "StatefulSet" .Release.Namespace .Release.Name) -}}

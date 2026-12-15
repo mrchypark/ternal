@@ -66,32 +66,15 @@ data:
       userAssignedID: ""
   ha:
     peerPort: 9090
-    # Operator recovery port for rhiza operator management endpoints.
-    # Only used in HA mode when operator.enabled is true.
-    operatorPort: 9091
 
-# The legacy Operator path is not qualified with the embedded Rhiza SDK. Its managed
-# v1alpha2 contract is not rendered by this chart; keep it disabled.
+# Install the official Rhiza v0.37.0 chart separately in this namespace first.
+# This switch creates a new embedded RhizaCluster, never a second controller.
 operator:
   enabled: false
-  # Annotations for the operator ServiceAccount. Use for GCS Workload Identity
-  # or other cloud IAM bindings.
-  serviceAccountAnnotations: {}
-  image:
-    repository: ghcr.io/mrchypark/rhiza-operator
-    # This legacy image is intentionally not consumed: operator.enabled is
-    # rejected until this chart has a qualified v1alpha2 integration.
-    tag: v0.20.0
-    digest: ""
-    pullPolicy: IfNotPresent
-  # Unqualified until this chart implements and qualifies v1alpha2 resources.
+  # External Secret, key runtime.json, EmbeddedRuntime=true, before-ack.
+  runtimeProfileSecret: ""
+  # GuardOnly whole-generation recovery is not available for embedded apps.
   automaticRecovery: false
-  pollInterval: 10s
-  # The published operator image targets linux/amd64.
-  nodeSelector:
-    kubernetes.io/os: linux
-    kubernetes.io/arch: amd64
-  resources: {}
 
 # External recovery anchor service: the same image running its own
 # executable, in its own Deployment, so it stays up while the recovered

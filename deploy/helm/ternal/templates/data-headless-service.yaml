@@ -1,5 +1,5 @@
 {{- $data := default dict .Values.data -}}
-{{- if eq (default "standalone" $data.mode) "ha" }}
+{{- if and (eq (default "standalone" $data.mode) "ha") (not .Values.operator.enabled) }}
 {{- $ha := default dict $data.ha -}}
 apiVersion: v1
 kind: Service

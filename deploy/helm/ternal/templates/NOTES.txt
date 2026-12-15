@@ -35,6 +35,13 @@ DATA MODE: {{ default "standalone" .Values.data.mode }}
   ternal-local-v1 domain; a legacy trust anchor must not be reused.
 {{- end }}
 {{- if eq (default "standalone" .Values.data.mode) "ha" }}
+{{- if .Values.operator.enabled }}
+  The separately installed official Rhiza v0.37.0 Operator owns the embedded
+  Deployment, its three initial voters, identity handoff, membership and PDB.
+  Confirm EmbeddedRuntime=true and before-ack in the external runtime profile.
+  Check status.appliedVoterCount and /ready. Do not scale or replace Pods by hand.
+  Automatic whole-generation recovery is unavailable for embedded apps.
+{{- else }}
   Three embedded voters use emptyDir-backed local WAL and identity state, the
   {{ .Release.Name }}-data headless Service, fixed Secret-backed membership,
   and shared Rhiza-certified object storage.
@@ -42,9 +49,10 @@ DATA MODE: {{ default "standalone" .Values.data.mode }}
   loses its local voter state and requires fenced replacement/recovery, not an
   ordinary restart. Do not delete voters as a rolling upgrade procedure.
 {{- end }}
+{{- end }}
 
 DATA PERSISTENCE:
-  {{ .Release.Name }} always stores /data in emptyDir; no PVC is created.
+  {{ .Release.Name }} uses emptyDir for local data; no PVC is created.
 {{- if .Values.data.objectStore.provider }}
   Rhiza-certified object storage preserves certified application state.
   A single-voter archive restore requires the old instance to be fenced.

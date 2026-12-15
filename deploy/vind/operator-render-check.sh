@@ -32,15 +32,50 @@ ha() {
 		--set-string secrets.existingSecret=ternal-runtime "$@"
 }
 
-# The legacy operator path is unqualified; this is not a managed-v1alpha2 integration.
+# A legacy enabled flag is insufficient: a private managed profile is mandatory.
 if ha --set operator.enabled=true >"$tmp/operator.yaml" 2>"$tmp/operator.err"; then
-	echo 'operator.enabled=true was accepted for an unsupported contract' >&2
+	echo 'managed HA was accepted without a profile' >&2
 	exit 1
 fi
-grep -F 'operator.enabled is unqualified with the embedded Rhiza SDK' "$tmp/operator.err" >/dev/null
+grep -F 'operator.runtimeProfileSecret is required' "$tmp/operator.err" >/dev/null
+
+managed() {
+	ha --set operator.enabled=true --set-string operator.runtimeProfileSecret=ternal-profile \
+		--set-string serviceAccountName=rhiza-managed-host \
+		--set-string image.digest=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef "$@"
+}
+managed >"$tmp/operator.yaml"
+cr='select(.kind=="RhizaCluster")'
+yq "$cr" "$tmp/operator.yaml" >"$tmp/cr.yaml"
+test "$(yq '.apiVersion' "$tmp/cr.yaml")" = rhiza.mrchypark.dev/v1alpha2
+test "$(yq '.spec.runtimeProfileRef.name' "$tmp/cr.yaml")" = ternal-profile
+test "$(yq '.spec.applicationProtocol' "$tmp/cr.yaml")" = rhiza-managed-request-append-only/v1
+test "$(yq '.spec.replicas' "$tmp/cr.yaml")" = 3
+test "$(yq '.spec.automaticRecovery' "$tmp/cr.yaml")" = OFF
+yq '.spec.workload.podTemplate.spec.containers[0]' "$tmp/cr.yaml" >"$tmp/app.yaml"
+test "$(yq '.readinessProbe.httpGet.path' "$tmp/app.yaml")" = /ready
+test "$(yq '.ports[] | select(.name=="peer-quic") | .containerPort' "$tmp/app.yaml")" = 9090
+test "$(yq '.env[] | select(.name=="TERNAL_SESSION_KEY") | .valueFrom.secretKeyRef.name' "$tmp/app.yaml")" = ternal-runtime
+test "$(yq '.env | map(.name) | unique | length' "$tmp/app.yaml")" = "$(yq '.env | length' "$tmp/app.yaml")"
+if grep -Eq 'kind: (Deployment|StatefulSet|PodDisruptionBudget|PersistentVolumeClaim)|RHIZA_|TERNAL_DATA_CLUSTER_MEMBERS|envFrom:|kind: Secret' "$tmp/operator.yaml"; then
+	echo 'managed workload duplicates controller-owned resources or injects unsafe variables' >&2
+	exit 1
+fi
+for bad in 'operator.automaticRecovery=true' 'operator.runtimeProfileSecret=ternal-runtime' 'serviceAccountName=default' 'data.ha.peerPort=3000' 'image.digest='; do
+	case "$bad" in operator.automaticRecovery=*) flag=--set ;; *) flag=--set-string ;; esac
+	if managed "$flag" "$bad" >"$tmp/invalid.yaml" 2>&1; then
+		echo "managed HA accepted $bad" >&2
+		exit 1
+	fi
+done
+if managed --is-upgrade >"$tmp/invalid.yaml" 2>&1; then
+	echo 'managed HA accepted an in-place upgrade' >&2
+	exit 1
+fi
 
 # The default remains operator-free and renders no operator resources.
 ha >"$tmp/ha.yaml"
+test "$(yq 'select(.kind=="StatefulSet") | .spec.template.spec.containers[0].env[] | select(.name=="RHIZA_APP_MODE") | .value' "$tmp/ha.yaml")" = direct
 if grep -q 'rhiza-operator' "$tmp/ha.yaml"; then
 	echo 'HA render contains operator resources while disabled' >&2
 	exit 1
@@ -51,6 +86,7 @@ if grep -q 'ternal-anchor' "$tmp/ha.yaml"; then
 fi
 helm template ternal "$chart" --set image.tag=render-check \
 	--set-string secrets.existingSecret=fixture >"$tmp/standalone.yaml"
+test "$(yq 'select(.kind=="Deployment") | .spec.template.spec.containers[0].env[] | select(.name=="RHIZA_APP_MODE") | .value' "$tmp/standalone.yaml")" = direct
 if grep -Eq 'rhiza-operator|ternal-anchor' "$tmp/standalone.yaml"; then
 	echo 'standalone render contains disabled recovery resources' >&2
 	exit 1

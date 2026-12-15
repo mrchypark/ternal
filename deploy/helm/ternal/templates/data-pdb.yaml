@@ -1,5 +1,5 @@
 {{- $data := default dict .Values.data -}}
-{{- if eq (default "standalone" $data.mode) "ha" }}
+{{- if and (eq (default "standalone" $data.mode) "ha") (not .Values.operator.enabled) }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:

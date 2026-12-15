@@ -1,0 +1,87 @@
+{{- if .Values.operator.enabled -}}
+{{- include "ternal.workloadValidations" . -}}
+{{- $profile := required "operator.runtimeProfileSecret is required for the official embedded runtime" .Values.operator.runtimeProfileSecret -}}
+{{- if or (not .Values.image.digest) (ne .Values.serviceAccountName "rhiza-managed-host") .Values.anchor.enabled .Values.image.pullSecrets (eq $profile .Values.secrets.existingSecret) -}}
+{{- fail "managed HA requires image.digest, serviceAccountName=rhiza-managed-host, separate profile and application Secrets, anchor.enabled=false and no image.pullSecrets" -}}
+{{- end -}}
+{{- $port := int .Values.data.ha.peerPort -}}
+{{- if or (lt $port 1) (gt $port 65535) (eq $port 3000) -}}
+{{- fail "data.ha.peerPort must be a valid port distinct from HTTP" -}}
+{{- end -}}
+{{- $config := include (print .Template.BasePath "/configmap.yaml") . | fromYaml -}}
+{{- $ca := include "ternal.oidcCAConfigMap" . -}}
+{{- $secretKeys := list "TERNAL_SESSION_KEY" "TERNAL_OIDC_CLIENT_SECRET" "TERNAL_DATA_ADMIN_TOKEN" -}}
+{{- if .Values.transport.managedRelay.enabled -}}
+{{- $secretKeys = append $secretKeys "TERNAL_RELAY_ACCESS_TOKEN" -}}
+{{- end -}}
+apiVersion: rhiza.mrchypark.dev/v1alpha2
+kind: RhizaCluster
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  logicalID: {{ .Values.data.clusterID | quote }}
+  genesisIntent: Create
+  applicationProtocol: rhiza-managed-request-append-only/v1
+  runtimeProfileRef:
+    name: {{ $profile | quote }}
+    key: runtime.json
+  replicas: 3
+  automaticRecovery: "OFF"
+  deletionPolicy: Orphan
+  workload:
+    podTemplate:
+      metadata:
+        labels:
+          app.kubernetes.io/name: {{ .Chart.Name }}
+          app.kubernetes.io/instance: {{ .Release.Name }}
+      spec:
+        {{- if not (hasKey .Values "affinity") }}
+        affinity:
+          podAntiAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              - topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: {{ .Chart.Name }}
+                    app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- else if .Values.affinity }}
+        affinity:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        {{- if $ca }}
+        volumes:
+          - name: oidc-ca
+            configMap:
+              name: {{ $ca | quote }}
+        {{- end }}
+        containers:
+          - name: ternal-api
+            image: {{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}
+            ports:
+              - {name: http, containerPort: 3000, protocol: TCP}
+              - {name: peer-quic, containerPort: {{ $port }}, protocol: UDP}
+            readinessProbe:
+              httpGet: {path: /ready, port: 3000}
+            {{- if $ca }}
+            volumeMounts:
+              - {name: oidc-ca, mountPath: /etc/local-ca, readOnly: true}
+            {{- end }}
+            env:
+              {{- if $ca }}
+              - {name: SSL_CERT_FILE, value: /etc/local-ca/ca-certificates.crt}
+              {{- end }}
+              - {name: TERNAL_TRUST_ANCHOR_CONFIGMAP, value: {{ .Values.data.trustAnchorConfigMap | quote }}}
+              - {name: TERNAL_TRUST_ANCHOR_NAMESPACE, value: {{ .Release.Namespace | quote }}}
+              {{- range $name, $value := $config.data }}
+              - name: {{ $name }}
+                value: {{ $value | toString | quote }}
+              {{- end }}
+              {{- range $key := $secretKeys }}
+              - name: {{ $key }}
+                valueFrom:
+                  secretKeyRef:
+                    name: {{ $.Values.secrets.existingSecret | quote }}
+                    key: {{ $key }}
+              {{- end }}
+{{- end }}

@@ -31,7 +31,8 @@ func TestOpenRejectsMismatchedSchemaVersion(t *testing.T) {
 func TestRhizaPersistsHostsAcrossReopen(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	s, err := Open(ctx, dir)
+	t.Setenv("TERNAL_DATA_DIR", dir)
+	s, err := OpenFromEnv(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +43,7 @@ func TestRhizaPersistsHostsAcrossReopen(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := Open(ctx, dir)
+	reopened, err := OpenFromEnv(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +51,15 @@ func TestRhizaPersistsHostsAcrossReopen(t *testing.T) {
 	loaded, err := reopened.GetHost(ctx, host.ID)
 	if err != nil || loaded == nil || loaded.Name != host.Name {
 		t.Fatalf("persisted host = %#v, err=%v", loaded, err)
+	}
+}
+
+func TestAppRejectsPartialOperatorIdentity(t *testing.T) {
+	t.Setenv("POD_UID", "partial")
+	t.Setenv("TERNAL_DATA_DIR", t.TempDir())
+	if s, err := OpenFromEnv(t.Context()); err == nil {
+		s.Close()
+		t.Fatal("partial managed identity started a direct writer")
 	}
 }
 

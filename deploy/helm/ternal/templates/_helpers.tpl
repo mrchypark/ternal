@@ -196,6 +196,13 @@
 {{- $operator := default dict .Values.operator -}}
 {{- $operatorEnabled := $operator.enabled | default false -}}
 {{- if .Release.IsUpgrade -}}
+{{- if $operatorEnabled -}}
+{{- fail "managed RhizaCluster is install-only; use the official Rhiza upgrade procedure, not an in-place Helm conversion" -}}
+{{- else if .Capabilities.APIVersions.Has "rhiza.mrchypark.dev/v1alpha2/RhizaCluster" -}}
+{{- if lookup "rhiza.mrchypark.dev/v1alpha2" "RhizaCluster" .Release.Namespace .Release.Name -}}
+{{- fail "cannot replace a managed RhizaCluster with a direct workload" -}}
+{{- end -}}
+{{- end -}}
 {{- $otherKind := ternary "StatefulSet" "Deployment" (eq $dataMode "standalone") -}}
 {{- if (lookup "apps/v1" $otherKind .Release.Namespace .Release.Name) -}}
 {{- fail "data mode is immutable across workload kinds; create a new Helm release for a greenfield cluster" -}}
@@ -222,7 +229,7 @@
 {{- end -}}
 {{- end -}}
 {{- if and $haMode (not .Values.secrets.existingSecret) -}}
-{{- fail "data.mode=ha requires secrets.existingSecret with TERNAL_DATA_CLUSTER_MEMBERS" -}}
+{{- fail "data.mode=ha requires secrets.existingSecret" -}}
 {{- end -}}
 {{- if and $operatorEnabled (not $haMode) -}}
 {{- fail "operator.enabled requires data.mode=ha" -}}
@@ -262,7 +269,6 @@
 {{- $durableVoter := and (not $localMode) $data.objectStore.provider -}}
 {{- $ha := default dict $data.ha -}}
 {{- $trustAnchor := default "" $data.trustAnchorConfigMap -}}
-{{- $operatorEnabled := (default dict .Values.operator).enabled | default false -}}
 {{- $caConfigMap := include "ternal.oidcCAConfigMap" . -}}
 {{- with .Values.serviceAccountName }}
 serviceAccountName: {{ . | quote }}
@@ -347,10 +353,6 @@ containers:
       - name: relay-access
         containerPort: 3001
 {{- end }}
-{{- if $operatorEnabled }}
-      - name: recovery
-        containerPort: {{ default 9091 $data.ha.operatorPort }}
-{{- end }}
     readinessProbe:
       httpGet:
         path: /ready
@@ -370,8 +372,8 @@ containers:
           name: {{ include "ternal.dataConfigMapName" . }}
       - secretRef:
           name: {{ $secretName }}
-    {{- if or $haMode $trustAnchor $operatorEnabled $localMode $durableVoter $caConfigMap }}
     env:
+      {{- include "ternal.directMode" . | nindent 6 }}
       {{- if $caConfigMap }}
       - name: SSL_CERT_FILE
         value: /etc/local-ca/ca-certificates.crt
@@ -409,12 +411,6 @@ containers:
             name: {{ $secretName }}
             key: TERNAL_DATA_CLUSTER_MEMBERS
       {{- end }}
-      {{- if $operatorEnabled }}
-      - name: TERNAL_OPERATOR_BIND
-        value: {{ printf "0.0.0.0:%d" (int (default 9091 $data.ha.operatorPort)) | quote }}
-      {{- include "ternal.operatorEnv" . | nindent 6 }}
-      {{- end }}
-    {{- end }}
     volumeMounts:
       - name: data
         mountPath: /data

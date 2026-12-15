@@ -19,7 +19,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/mrchypark/rhiza"
+	"github.com/mrchypark/rhiza/pkg/managedruntime"
+	"github.com/mrchypark/rhiza/pkg/operator"
 	"github.com/mrchypark/ternal/internal/core"
+	"github.com/mrchypark/ternal/internal/operatoridentity"
 )
 
 const (
@@ -108,7 +111,10 @@ func (s *Store) acquireRead(ctx context.Context) (release func(), ok bool) {
 // endpoints. The operator drives them over TERNAL_OPERATOR_BIND; Ternal's own
 // configuration stays TERNAL_* and never names the storage engine.
 func (s *Store) OperatorHandler() http.Handler {
-	return s.db.db.OperatorHandler()
+	if direct, ok := s.db.db.(*rhiza.DB); ok {
+		return direct.OperatorHandler()
+	}
+	return http.NotFoundHandler()
 }
 
 type NewHost struct {
@@ -237,6 +243,10 @@ func Open(ctx context.Context, dataDir string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
+	return initializeStore(ctx, db, dbPath)
+}
+
+func initializeStore(ctx context.Context, db *rhizaSQL, dbPath string) (*Store, error) {
 	startupCtx, cancelStartup := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancelStartup()
 	if err := db.WaitReady(startupCtx); err != nil {
@@ -286,7 +296,76 @@ func Open(ctx context.Context, dataDir string) (*Store, error) {
 }
 
 func OpenFromEnv(ctx context.Context) (*Store, error) {
-	return Open(ctx, envOr("TERNAL_DATA_DIR", "ternal-data"))
+	if expected := os.Getenv("TERNAL_DATA_SCHEMA_VERSION"); expected != "" && expected != fmt.Sprint(schemaVersion) {
+		return nil, fmt.Errorf("TERNAL_DATA_SCHEMA_VERSION must be %d for this binary", schemaVersion)
+	}
+	if os.Getenv("TERNAL_OPERATOR_BIND") != "" {
+		return nil, fmt.Errorf("legacy operator listener is incompatible with the app runtime")
+	}
+	dir := envOr("TERNAL_DATA_DIR", "ternal-data")
+	var app managedruntime.App
+	var err error
+	if operatoridentity.Managed() {
+		if err := validateManagedStorage(); err != nil {
+			return nil, err
+		}
+		app, err = managedruntime.OpenAppFromEnvironment(ctx)
+	} else {
+		config, configErr := rhizaConfigFromEnv(dir)
+		if configErr != nil {
+			return nil, configErr
+		}
+		if err := prepareLocalOpen(ctx, config); err != nil {
+			return nil, fmt.Errorf("data mode preflight: %w", err)
+		}
+		app, err = operatoridentity.OpenDirect(ctx, config)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open app runtime: %w", err)
+	}
+	return initializeStore(ctx, &rhizaSQL{db: app}, filepath.Join(dir, "ternal.db"))
+}
+
+// The operator supplies the physical generation and credentials. The external
+// Ternal anchor binds the logical cluster and public archive root, never a
+// second independently selected object store.
+func validateManagedStorage() error {
+	if os.Getenv("TERNAL_DATA_LOCAL") == "1" || os.Getenv("TERNAL_DATA_CLUSTER_MEMBERS") != "" ||
+		os.Getenv("TERNAL_DATA_NODE_ID") != "" || os.Getenv("TERNAL_OBJECT_STORE_DIR") != "" {
+		return fmt.Errorf("direct data settings cannot be used with a managed identity")
+	}
+	if os.Getenv("TERNAL_DATA_CLUSTER_ID") == "" || os.Getenv("TERNAL_OBJECT_STORE_BUCKET") == "" ||
+		os.Getenv("TERNAL_OBJECT_STORE_PREFIX") == "" || os.Getenv("TERNAL_OBJECT_STORE_DURABILITY") != "before-ack" {
+		return fmt.Errorf("managed runtime requires an explicit cluster, archive root and before-ack durability")
+	}
+	if _, err := trustAnchorFromEnv(); err != nil {
+		return err
+	}
+	f, err := os.Open(operator.V1Alpha2ManagedRuntimeProfilePath)
+	if err != nil {
+		return fmt.Errorf("managed runtime profile unavailable: %w", err)
+	}
+	defer f.Close()
+	p, err := operator.DecodeV1Alpha2RuntimeProfile(f)
+	if err != nil {
+		return fmt.Errorf("invalid managed runtime profile: %w", err)
+	}
+	return matchManagedStorage(p)
+}
+
+func matchManagedStorage(p operator.V1Alpha2RuntimeProfile) error {
+	s := p.Storage
+	c := recoveryStorageFromEnv()
+	if !p.EmbeddedRuntime || p.ApplicationProtocol != "rhiza-managed-request-append-only/v1" ||
+		s.ObjStoreDurability != "before-ack" || string(s.ObjStoreProvider) != c.Provider ||
+		s.ObjStoreBucket != c.Bucket || s.ObjStorePrefix != c.Prefix ||
+		s.ObjStoreEndpoint != c.Endpoint || s.ObjStoreInsecure != c.Insecure || s.ObjStoreRegion != c.Region {
+		return fmt.Errorf("managed runtime protocol or archive differs from Ternal configuration")
+	}
+	if c.Provider == "azure" && s.ObjStoreAzureStorageAccount != c.Azure.Account {
+		return fmt.Errorf("managed Azure account differs from Ternal configuration")
+	}
+	return nil
 }
 
 func (s *Store) Close() error {

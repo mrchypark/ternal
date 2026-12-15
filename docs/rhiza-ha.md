@@ -2,28 +2,33 @@
 
 ## Supported runtime
 
-Ternal uses Rhiza v0.30.4 and Go 1.27.5. `data.mode=ha` runs exactly three
-embedded voters with `emptyDir` and a shared object store. It does not create a
-PVC. `before-ack` is required, so a successful write acknowledgement depends
-on archive persistence.
+Ternal uses Rhiza v0.37.0 and Go 1.27.5. The application opens Rhiza in
+process via `managedruntime.OpenAppFromEnvironment`. The chart selects
+direct startup for one voter, or `data.mode=ha` for three voters. In HA,
+`operator.enabled=true` selects the official managed Deployment and
+`operator.enabled=false` selects a direct StatefulSet. Both use `emptyDir`
+and shared object storage without a PVC. Require `before-ack` so write
+acknowledgements depend on archive persistence.
 
 Losing a Pod loses its WAL and voter identity. A container restart that retains
-`/data` is different from a replacement Pod. `OnDelete` is not fencing or
-recovery: externally fence the previous writer, preserve the authoritative
-bucket and trust anchor, then use a separately qualified recovery procedure.
+its data directory is different from a replacement Pod. The direct StatefulSet's
+`OnDelete` is not fencing or recovery. The managed runtime can repair one
+voter at a time under a surviving quorum; a new Pod alone is not a voter.
 
 Ternal does not provide an in-place upgrade, mixed-version quorum, automatic
 archive adoption, or downgrade path. Preserve the existing DataDir, archive,
 and identity; use a new greenfield namespace for a new installation.
 
-Rhiza SQL execution policy 7 is the supported physical-state boundary. State
+Direct Rhiza SQL uses policy 7. Managed SQL uses policy 9 and the
+`rhiza-managed-request-append-only/v1` protocol. Never point the managed
+profile at the direct cluster's archive or copy its WAL into a new Pod. State
 from older policies, an unknown policy marker, or an incomplete history remains
 rejected; do not stamp it with new metadata. Export application data through a
 verified old runtime, then import it into a fresh cluster if migration is
 required.
 
 SQL policy 7 is not a native catalog version. Ternal's ordinary SQL-only SDK
-path also opens the LatticeDB backing catalog. Rhiza v0.30.4 uses LatticeDB Go
+path also opens the LatticeDB backing catalog. Rhiza v0.37.0 uses LatticeDB Go
 v0.17.0. Its new native catalogs are rejected by the upstream v0.16.1 runtime.
 This does not establish SQL-row corruption or the exact rewrite point
 of an existing Ternal DataDir. Qualification must use a fresh DataDir and new
@@ -40,21 +45,41 @@ Account are admission boundaries; do not reuse the API or historical Operator
 ServiceAccount. Preserve the trust lifecycle evidence during rollback or
 recovery. Unknown holder, trust, or archive continuity is a stop condition.
 
-## Operator is unavailable
+## Managed HA installation
 
-Rhiza v0.30.4 provides a managed v1alpha2 Operator contract, but this chart
-does not render that contract. The historical v0.20-era Operator path is not
-qualified with the embedded v0.30.4 SDK, so `operator.enabled=true` fails at render time.
-This is a fail-closed qualification boundary, not a claim that every legacy
-handler call is broken. The legacy image pin remains inert chart data.
+For a new, isolated namespace, install the [official v0.37.0 Operator
+chart](https://github.com/mrchypark/rhiza/tree/v0.37.0/deploy/helm/rhiza-operator)
+once, including the v1alpha2 CRDs, namespaced RBAC and controller. Do not
+install the historical Ternal controller, or manage the same resources through
+both Helm and Kustomize. Use the matching v0.37.0 Operator and init images.
 
-Ternal Operator observation, generation recovery, fencing, learner replacement,
-and `automaticRecovery` are not supported in this release. An integration needs
-new v1alpha2 resources, RBAC, trust-anchor semantics, and dedicated
-qualification before this guard can be removed. Do not apply the former v0.20
-CRDs or image to bypass it.
+1. Prepare a private runtime profile Secret in that namespace following the
+   [Operator guide](https://github.com/mrchypark/rhiza/blob/v0.37.0/docs/operator-guide-ko.md).
+   Its `runtime.json` must set `EmbeddedRuntime: true`, the matching protocol
+   and evidence format, an isolated archive with before-ack durability, and
+   the correct profile Secret name. Keep credentials out of chart values.
+2. Configure a fresh Ternal release with `data.mode=ha`, `operator.enabled=true`
+   and `operator.runtimeProfileSecret` pointing at that Secret. This is a
+   separate binding from `secrets.existingSecret` for the application. Set
+   `serviceAccountName=rhiza-managed-host`, bind its access to the named
+   Ternal trust ConfigMap, pin `image.digest`, and match `data.ha.peerPort`
+   to the profile. Leave `image.pullSecrets` empty and keep `anchor.enabled`
+   and `operator.automaticRecovery` false. Review the generated `RhizaCluster`
+   and verify the profile matches storage, cluster and trust settings.
+3. Confirm the controller has initialized the cluster, the three Pods have
+   completed identity handoff, and all three report ready. Verify a Ternal
+   write and read through the Service. A rendered CR, a ready controller
+   or successful profile creation is not evidence of application readiness.
 
-The ordinary HA SDK deployment remains available with `operator.enabled=false`:
+The official [embedded runtime](https://github.com/mrchypark/rhiza/blob/v0.37.0/docs/embedded-operator.md)
+owns bootstrap, membership and learner repair. A managed Pod loss with quorum
+should be validated by checking the replacement's new identity, completed
+catch-up and promotion, then reading prior writes and committing new ones.
+Do not manufacture replacement identities or rewrite membership in Ternal.
+
+## Direct HA
+
+For a separate direct-mode deployment with `operator.enabled=false`:
 
     helm template ternal deploy/helm/ternal \
       --namespace ternal \
@@ -78,10 +103,13 @@ is not permission to initialize a different cluster over the same archive.
   with an empty DataDir and the existing anchor. Rhiza checks the checkpoint
   and replays the archived history. Verify readiness and previously committed
   records before resuming traffic.
-* HA: a quorum and an archive protect against different failures. A loss of
-  voter identity or quorum needs a separately qualified Rhiza membership or
-  disaster recovery procedure. Scaling replicas or switching modes is not
-  that procedure. Do not delete surviving voters to force a cold start.
+* HA: a quorum and an archive protect against different failures. Without
+  quorum, stop writes and fence old writers. Preserve the archive, trust
+  anchor and cluster metadata for a separately qualified recovery. The
+  v0.37.0 Operator's GuardOnly generation recovery is for dedicated reference
+  hosts, not embedded apps. Creating a `RhizaRecovery` object does not
+  execute that recovery. Do not delete surviving voters, switch modes or
+  scale replicas to force a cold start.
 
 The Ternal provider contract exercises graceful reopen and empty-cache
 restore with the embedded SDK, not simultaneous loss of three voters.

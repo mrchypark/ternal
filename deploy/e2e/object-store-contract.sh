@@ -5,7 +5,7 @@ exec 3>&2
 usage() { printf '%s\n' 'usage: object-store-contract.sh [--plan] s3|gcs|azure' '       object-store-contract.sh --check-fixture LOG seed|verify VERSION false|true' >&2; exit 2; }
 fixture_passed() {
   [ -f "$1" ] && [ -r "$1" ] || return 1
-  case "$2:$3:$4" in seed:v0.21.2:false|verify:v0.30.4:false|verify:v0.30.4:true) ;; *) return 1 ;; esac
+  case "$2:$3:$4" in seed:v0.21.2:false|verify:v0.37.0:false|verify:v0.37.0:true) ;; *) return 1 ;; esac
   passes=$(grep -Ec '^--- PASS: TestRhizaUpgradeFixture \([0-9]+([.][0-9]+)?s\)$' "$1" || true)
   [ "$passes" = 1 ] || return 1
   if grep -Eq '^--- (SKIP|FAIL): TestRhizaUpgradeFixture([ /]|$)|no tests to run' "$1"; then return 1; fi
@@ -42,11 +42,11 @@ fi
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
 GO=${GO:-$(GOTOOLCHAIN=go1.27.5 go env GOROOT)/bin/go}
 [ "$("$GO" version | cut -d ' ' -f 3)" = go1.27.5 ] || { printf '%s\n' 'Go 1.27.5 is required' >&2; exit 1; }
-release_json=$(GOWORK=off "$GO" mod download -json github.com/mrchypark/rhiza@v0.30.4)
+release_json=$(GOWORK=off "$GO" mod download -json github.com/mrchypark/rhiza@v0.37.0)
 printf '%s\n' "$release_json" | jq -e \
   '.Path == "github.com/mrchypark/rhiza" and
-   .Version == "v0.30.4" and
-   .Sum == "h1:qg7BERhBbhT5n8Rbeu1lUe3ks9DgzbqCDC6/tuqykEU=" and
+   .Version == "v0.37.0" and
+   .Sum == "h1:Lc/EGjAytjJDK8GazAEB6DMI9sFsVG8EBq6eNmWCpJ8=" and
    .GoModSum == "h1:hu5Mzh7ZL/Qa2252yh/bPiwa3qp50jX/V8UHLrpHjZ4="' >/dev/null
 modcache=$("$GO" env GOMODCACHE)
 gocache=$("$GO" env GOCACHE)
@@ -295,7 +295,7 @@ go_env "$GO" version -m "$work/old.test" > "$work/old-build.txt"
 go_env "$GO" version -m "$work/new.test" > "$work/new-build.txt"
 grep -F 'go1.27.5' "$work/old-build.txt" "$work/new-build.txt"
 grep -Fx "$(printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.21.2\th1:q1bAEo2pHpm7dBpSEGWZ4VjbQk++dtB62sB8BKu7dn0=')" "$work/old-build.txt"
-grep -Fx "$(printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.30.4\th1:qg7BERhBbhT5n8Rbeu1lUe3ks9DgzbqCDC6/tuqykEU=')" "$work/new-build.txt"
+grep -Fx "$(printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.37.0\th1:Lc/EGjAytjJDK8GazAEB6DMI9sFsVG8EBq6eNmWCpJ8=')" "$work/new-build.txt"
 for mode in warm cold; do
   mkdir "$work/$mode"
   prefix="upgrade/$owner/$mode"
@@ -304,10 +304,10 @@ for mode in warm cold; do
   fixture_passed "$work/$mode-old.log" seed v0.21.2 false
   cold=0
   [ "$mode" != cold ] || cold=1
-  test_env env TERNAL_UPGRADE_PHASE=verify TERNAL_UPGRADE_EXPECTED_VERSION=v0.30.4 TERNAL_UPGRADE_ROOT="$work/$mode" TERNAL_UPGRADE_PREFIX="$prefix" TERNAL_UPGRADE_COLD="$cold" \
+  test_env env TERNAL_UPGRADE_PHASE=verify TERNAL_UPGRADE_EXPECTED_VERSION=v0.37.0 TERNAL_UPGRADE_ROOT="$work/$mode" TERNAL_UPGRADE_PREFIX="$prefix" TERNAL_UPGRADE_COLD="$cold" \
     "$work/new.test" -test.v -test.timeout=4m -test.run '^TestRhizaUpgradeFixture$' > "$work/$mode-new.log" 2>&1
   cold_bool=false
   [ "$cold" -ne 1 ] || cold_bool=true
-  fixture_passed "$work/$mode-new.log" verify v0.30.4 "$cold_bool"
-  printf 'provider=%s upgrade=v0.21.2-to-v0.30.4 mode=%s PASS\n' "$provider" "$mode"
+  fixture_passed "$work/$mode-new.log" verify v0.37.0 "$cold_bool"
+  printf 'provider=%s upgrade=v0.21.2-to-v0.37.0 mode=%s PASS\n' "$provider" "$mode"
 done
