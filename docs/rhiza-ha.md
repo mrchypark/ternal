@@ -45,7 +45,95 @@ Account are admission boundaries; do not reuse the API or historical Operator
 ServiceAccount. Preserve the trust lifecycle evidence during rollback or
 recovery. Unknown holder, trust, or archive continuity is a stop condition.
 
-## Managed HA installation
+## Managed HA prerequisites (not yet deployable with the current guard)
+
+**Stop before installing the Ternal CR.** The official v0.37.0 Operator
+mounts the `rhiza-managed-host` token and injects two init containers,
+`rhiza-prepare-identity` and `rhiza-await-bootstrap-plan`. The existing
+[trustguard renderer](../deploy/security/render_trustguard.py) requires zero
+init containers on the protected API account in non-Local modes. Its workload
+and Pod admission policies therefore reject the managed Deployment. The
+Local initializer exception is not applicable. This is an admission blocker,
+not a missing storage credential. Do not disable admission, omit the anchor,
+mislabel the workload as Local, or grant broad ConfigMap permissions.
+
+The official host Role alone does not grant access to the Ternal anchor.
+The minimum *additional* namespaced Role rule for the host, bound to
+`rhiza-managed-host` in the same isolated namespace, is:
+
+```yaml
+apiGroups: [""]
+resources: ["configmaps"]
+resourceNames: ["ternal-trust-floor"]
+verbs: ["get", "update"]
+```
+
+This rule alone is **not** a complete deployment procedure. The external
+guard must also enforce the named anchor's transition policy, approved
+Ternal digest and direct anchor binding. Before rollout, qualify a dedicated
+managed admission path pinning both official init containers, their image
+digest, order, commands, identity inputs and mounts; reject arbitrary
+workloads using the host account. Test the real controller-generated
+Deployment, ReplicaSet and Pod as well as invalid variants. Restrict access
+to this namespace, the CR and runtime profile: the controller and init
+containers participate in the trust boundary. Do not reuse the managed
+host account for another application.
+
+### Authority boundary before enabling managed admission
+
+The [official host template](https://github.com/mrchypark/rhiza/blob/v0.37.0/pkg/operator/bootstrap_members_v1alpha2.go)
+sets `automountServiceAccountToken: true` for the **Pod**, not only for
+`ternal-api`. The two initializers run under that same principal. Adding
+the Role above grants both initializers the same anchor write authority as
+the application. Kubernetes RBAC cannot distinguish the containers using
+that credential. Pinning initializer names or allowing any Pod with a
+`RhizaCluster` owner reference is insufficient.
+
+The existing guard does not establish which admission identities may create
+the Deployment, ReplicaSets and Pods. Its scope does not include the
+`RhizaCluster` or the runtime profile Secret. The official [operator role](https://github.com/mrchypark/rhiza/blob/v0.37.0/deploy/helm/rhiza-operator/templates/rbac.yaml)
+can both mutate Deployments and create/delete Secrets. Before authorizing
+this trust expansion, designate and verify the controller identities for
+each link of the chain, pin the approved CR, profile and bootstrap inputs,
+and test that a directly submitted lookalike Pod is denied even with copied
+labels and owner references. An immutable Secret alone does not prevent
+deletion and recreation under the same name. If the initializer processes
+must not have anchor write authority, use a separately authenticated anchor
+service or a host contract with process-specific credentials; an exception
+to the existing init-container rule cannot provide that isolation.
+
+The following is a **render-only** configuration example, not authorization
+to deploy. Set `image.digest` separately to an approved Ternal digest:
+
+```yaml
+serviceAccountName: rhiza-managed-host
+operator:
+  enabled: true
+  runtimeProfileSecret: ternal-profile
+secrets:
+  existingSecret: ternal-app
+data:
+  mode: ha
+  clusterID: ternal-ha
+  trustAnchorConfigMap: ternal-trust-floor
+  ha:
+    peerPort: 9090
+  objectStore:
+    provider: s3
+    endpoint: store.example.invalid:9000
+    bucket: dedicated-ternal-bucket
+    prefix: managed/ternal-ha
+    durability: before-ack
+```
+
+Use the same `managed/ternal-ha` root in the external guard's storage
+binding and in `runtime.json` as `Storage.objstore_prefix`. The managed
+chart defaults to `managed/<clusterID>`, unlike the direct chart's
+`clusters/<clusterID>`. Rhiza reserves the path component `clusters` and
+appends its own UID, generation and assignment below the installation root.
+Do not supply a previously derived physical path.
+
+## Managed HA installation after guard qualification
 
 For a new, isolated namespace, install the [official v0.37.0 Operator
 chart](https://github.com/mrchypark/rhiza/tree/v0.37.0/deploy/helm/rhiza-operator)
