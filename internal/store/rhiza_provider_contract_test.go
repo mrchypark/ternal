@@ -620,7 +620,8 @@ func TestRhizaProviderContract(t *testing.T) {
 		if err != nil || config.Local || config.ObjStoreDurability != rhiza.ObjectStoreDurabilityBeforeAck {
 			t.Fatalf("production configuration: Local=%v durability=%q, error=%v", config.Local, config.ObjStoreDurability, err)
 		}
-		current, err := Open(ctx, dir)
+		t.Setenv("TERNAL_DATA_DIR", dir)
+		current, err := OpenFromEnv(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -666,8 +667,9 @@ func TestRhizaProviderContract(t *testing.T) {
 				t.Fatal("closed previous standalone writer still serves readiness")
 			}
 			current = nil
+			t.Setenv("TERNAL_DATA_DIR", dataDir)
 			openStarted := time.Now()
-			current, err = Open(ctx, dataDir)
+			current, err = OpenFromEnv(ctx)
 			openFinished, openContextErr := time.Now(), ctx.Err()
 			if dataDir != dir {
 				// No network diagnostics precede Close or cold Open: preserve the
@@ -707,7 +709,7 @@ func TestRhizaProviderContract(t *testing.T) {
 	})
 
 	t.Run("local-seeded-preflight-init-restore-write-reopen-and-total-loss", func(t *testing.T) {
-		for _, name := range append([]string{"TERNAL_DATA_ADMIN_TOKEN", "TERNAL_DATA_BIND_ADDR", "TERNAL_DATA_PEER_ADDR", "TERNAL_DATA_CLUSTER_MEMBERS", "TERNAL_DATA_EXPECTED_MEMBER_IDS", "TERNAL_OPERATOR_BIND", "TERNAL_DATA_ENABLE_RECONFIGURATION", "TERNAL_DATA_LEARNER", "TERNAL_OBJECT_STORE_DIR"}, localRejectedUpstreamEnv...) {
+		for _, name := range []string{"TERNAL_DATA_ADMIN_TOKEN", "TERNAL_DATA_BIND_ADDR", "TERNAL_DATA_PEER_ADDR", "TERNAL_DATA_CLUSTER_MEMBERS", "TERNAL_DATA_EXPECTED_MEMBER_IDS", "TERNAL_OPERATOR_BIND", "TERNAL_DATA_ENABLE_RECONFIGURATION", "TERNAL_DATA_LEARNER", "TERNAL_OBJECT_STORE_DIR"} {
 			t.Setenv(name, "")
 		}
 		t.Setenv("TERNAL_DATA_LOCAL", "1")
@@ -807,7 +809,7 @@ func TestRhizaProviderContract(t *testing.T) {
 					{"preflight", func() error { return LocalPreflightFromEnv(ctx) }},
 					{"restore", func() error { return LocalRestoreFromEnv(ctx) }},
 					{"main", func() error {
-						opened, err := Open(ctx, dataDir)
+						opened, err := OpenFromEnv(ctx)
 						if opened != nil {
 							if closeErr := opened.Close(); closeErr != nil {
 								t.Fatalf("close unexpectedly opened Local store: %v", closeErr)
@@ -869,7 +871,7 @@ func TestRhizaProviderContract(t *testing.T) {
 			t.Fatalf("init lost seed data or ran application migrations: tables=%#v query=%v close=%v", tables, queryErr, closeErr)
 		}
 		// Main must reopen the identical restored root and storage identity.
-		current, err := Open(ctx, dataDir)
+		current, err := OpenFromEnv(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -902,7 +904,7 @@ func TestRhizaProviderContract(t *testing.T) {
 		if after, err := os.ReadFile(receiptPath); err != nil || !bytes.Equal(receipt, after) {
 			t.Fatalf("main modified preflight receipt: %v", err)
 		}
-		current, err = Open(ctx, dataDir)
+		current, err = OpenFromEnv(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -921,7 +923,7 @@ func TestRhizaProviderContract(t *testing.T) {
 		if err := LocalRestoreFromEnv(ctx); err != nil {
 			t.Fatal(err)
 		}
-		current, err = Open(ctx, dataDir)
+		current, err = OpenFromEnv(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}

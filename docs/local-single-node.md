@@ -96,7 +96,7 @@ or actual Kubernetes admission execution. Those require their own evidence.
 ## True Local mode (seeded archive)
 
 Ternal's explicit `data.mode=local` / `TERNAL_DATA_LOCAL=1` path uses the
-published Rhiza v0.37.0 `Local:true` SDK. It has one writer, no voter listeners,
+published Rhiza v0.38.0 `Local:true` SDK. It has one writer, no voter listeners,
 no peer membership, and no Operator. The existing `standalone` mode still runs
 one embedded voter with `Local:false`; HA still runs three voters. None of
 their defaults change.
@@ -110,7 +110,7 @@ Local archive recovery-anchor service.
 ## Prerequisites and safety boundary
 
 Use a fresh dedicated DataDir, object-store prefix, cluster ID, and external
-trust anchor. Rhiza v0.21 changed the Local archive format for all providers;
+trust anchor. Rhiza v0.38.0 changes storage formats for all providers;
 there is no automatic migration, adoption, cleanup, or downgrade. Never point
 this configuration at a legacy archive or unknown nonempty directory.
 
@@ -204,7 +204,8 @@ staged files, restores the database and may write remote restore pins. The
 `local-preflight` command remains available as read-only inspection only.
 
 Main checks the receipt against the authoritative archive and trust binding
-before SDK startup, then independently calls `rhiza.Open(Local:true)` with
+before SDK startup, then independently calls `managedruntime.OpenAppFromEnvironment`
+in direct mode with `Local:true` and
 that same restored DataDir. **No staging files are adopted or passed to the SDK.**
 Main still verifies the archive binding and reconciles history; equal histories
 do not require a blind checkpoint redownload. Init success does not bypass
@@ -220,7 +221,13 @@ requirements; this command does not implement the SDK's empty-archive adoption.
 Read-only preflight downloads verification evidence before the SDK restore, so
 it is not a download-avoidance optimization or a typed staging handoff.
 
-Rhiza v0.37.0 requires Go 1.27.5 and keeps Local archive format 2. Ternal does
+[Rhiza v0.38.0](https://github.com/mrchypark/rhiza/releases/tag/v0.38.0)
+requires Go 1.27.5. Its binary storage and peer formats are incompatible with
+earlier versions. Do not mix peers, roll out in place, or reuse pre-v0.38 WALs,
+archives or data directories. Keep the original deployment intact for logical
+export and use a new cluster and unused prefix. The provider contract creates
+fresh v0.38.0 state and reopens it with the same release in a separate process,
+both with and without the cache. This is not a migration test. Ternal does
 not migrate, adopt, or downgrade archives. The Local path remains one writer,
 object-store backed, and fail-closed when holder, trust state, or archive
 continuity is uncertain. The cumulative [Rhiza v0.27.4-to-v0.27.7 changes](https://github.com/mrchypark/rhiza/compare/v0.27.4...v0.27.7)

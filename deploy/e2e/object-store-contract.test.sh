@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 case $(basename "$0") in
-  go|old.test|new.test)
+  go|restore.test)
     if [ -z "${CONTRACT_MOCK_DIR:-}" ]; then CONTRACT_MOCK_DIR=${GOMODCACHE%/cache}; fi
     if [ -z "${CONTRACT_MOCK_CASE:-}" ]; then IFS= read -r CONTRACT_MOCK_CASE < "$CONTRACT_MOCK_DIR/scenario"; fi
     ;;
@@ -13,15 +13,14 @@ case $(basename "$0") in
       version:-m)
         printf '%s: go1.27.5\n' "$3"
         case $(basename "$3") in
-          old.test) printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.21.2\th1:q1bAEo2pHpm7dBpSEGWZ4VjbQk++dtB62sB8BKu7dn0=\n' ;;
-          new.test) printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.37.0\th1:Lc/EGjAytjJDK8GazAEB6DMI9sFsVG8EBq6eNmWCpJ8=\n' ;;
+          restore.test) printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.38.0\th1:PCUWM6EkQq2RBPmAtirnd4MQAmGHhQuqPXx3ljHRLBY=\n' ;;
           *) exit 64 ;;
         esac
         ;;
       env:GOMODCACHE|env:GOCACHE) printf '%s\n' "$CONTRACT_MOCK_DIR/cache" ;;
       mod:download)
-        [ "${3-}" = -json ] && [ "${4-}" = github.com/mrchypark/rhiza@v0.37.0 ] || exit 64
-        printf '%s\n' '{"Path":"github.com/mrchypark/rhiza","Version":"v0.37.0","Sum":"h1:Lc/EGjAytjJDK8GazAEB6DMI9sFsVG8EBq6eNmWCpJ8=","GoModSum":"h1:hu5Mzh7ZL/Qa2252yh/bPiwa3qp50jX/V8UHLrpHjZ4="}'
+        [ "${3-}" = -json ] && [ "${4-}" = github.com/mrchypark/rhiza@v0.38.0 ] || exit 64
+        printf '%s\n' '{"Path":"github.com/mrchypark/rhiza","Version":"v0.38.0","Sum":"h1:PCUWM6EkQq2RBPmAtirnd4MQAmGHhQuqPXx3ljHRLBY=","GoModSum":"h1:hu5Mzh7ZL/Qa2252yh/bPiwa3qp50jX/V8UHLrpHjZ4="}'
         exit 0
         ;;
       test:*)
@@ -56,22 +55,16 @@ case $(basename "$0") in
     esac
     exit 0
     ;;
-  old.test|new.test)
-    case "$(basename "$0"):$TERNAL_UPGRADE_PHASE:$TERNAL_UPGRADE_EXPECTED_VERSION" in
-      old.test:seed:v0.21.2|new.test:verify:v0.37.0) ;;
+  restore.test)
+    case "$(basename "$0"):$TERNAL_RESTORE_PHASE:$TERNAL_RESTORE_EXPECTED_VERSION" in
+      restore.test:seed:v0.38.0|restore.test:verify:v0.38.0) ;;
       *) exit 64 ;;
     esac
     cold=false
-    [ "${TERNAL_UPGRADE_COLD:-0}" != 1 ] || cold=true
-    printf '%s\n' '=== RUN   TestRhizaUpgradeFixture' \
-      "    rhiza_upgrade_test.go:99: Ternal fixture $TERNAL_UPGRADE_PHASE passed: dependency=$TERNAL_UPGRADE_EXPECTED_VERSION Go=go1.27.5 cold=$cold" \
-      '--- PASS: TestRhizaUpgradeFixture (0.01s)' PASS
-    exit 0
-    ;;
-  git)
-    [ "$1" = archive ] && [ "$2" = --format=tar ] && [ "$4" = 441415a8b1b6911afb5e405ae3f8611e5b98c5ab ]
-    mkdir -p "$CONTRACT_MOCK_DIR/archive/internal/store"
-    tar -cf "${3#--output=}" -C "$CONTRACT_MOCK_DIR/archive" internal
+    [ "${TERNAL_RESTORE_COLD:-0}" != 1 ] || cold=true
+    printf '%s\n' '=== RUN   TestRhizaRestoreFixture' \
+      "    rhiza_upgrade_test.go:99: Ternal fixture $TERNAL_RESTORE_PHASE passed: dependency=$TERNAL_RESTORE_EXPECTED_VERSION Go=go1.27.5 cold=$cold" \
+      '--- PASS: TestRhizaRestoreFixture (0.01s)' PASS
     exit 0
     ;;
   curl)
@@ -283,11 +276,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
 write_valid_log() {
-  printf '%s\n' '=== RUN   TestRhizaUpgradeFixture' \
+  printf '%s\n' '=== RUN   TestRhizaRestoreFixture' \
     "    rhiza_upgrade_test.go:99: Ternal fixture $2 passed: dependency=$3 Go=go1.27.5 cold=$4" \
-    '--- PASS: TestRhizaUpgradeFixture (0.01s)' PASS > "$1"
+    '--- PASS: TestRhizaRestoreFixture (0.01s)' PASS > "$1"
 }
-for spec in seed:v0.21.2:false verify:v0.37.0:false verify:v0.37.0:true; do
+for spec in seed:v0.38.0:false verify:v0.38.0:false verify:v0.38.0:true; do
   phase=${spec%%:*}
   rest=${spec#*:}
   version=${rest%%:*}
@@ -297,17 +290,17 @@ for spec in seed:v0.21.2:false verify:v0.37.0:false verify:v0.37.0:true; do
 done
 printf '' > "$tmp/empty.log"
 printf '%s\n' 'testing: warning: no tests to run' PASS > "$tmp/no-test.log"
-printf '%s\n' '=== RUN   TestRhizaUpgradeFixture' '--- SKIP: TestRhizaUpgradeFixture (0.00s)' PASS > "$tmp/skip.log"
-write_valid_log "$tmp/wrong-phase.log" verify v0.21.2 false
+printf '%s\n' '=== RUN   TestRhizaRestoreFixture' '--- SKIP: TestRhizaRestoreFixture (0.00s)' PASS > "$tmp/skip.log"
+write_valid_log "$tmp/wrong-phase.log" verify v0.38.0 false
 write_valid_log "$tmp/wrong-version.log" seed v0.29.0 false
-write_valid_log "$tmp/wrong-cold.log" seed v0.21.2 true
-printf '%s\n' '    rhiza_upgrade_test.go:99: Ternal fixture seed passed: dependency=v0.21.2 Go=go1.27.5 cold=false' '--- PASS: TestOtherFixture (0.01s)' PASS > "$tmp/wrong-name.log"
+write_valid_log "$tmp/wrong-cold.log" seed v0.38.0 true
+printf '%s\n' '    rhiza_upgrade_test.go:99: Ternal fixture seed passed: dependency=v0.38.0 Go=go1.27.5 cold=false' '--- PASS: TestOtherFixture (0.01s)' PASS > "$tmp/wrong-name.log"
 for invalid in empty no-test skip wrong-phase wrong-version wrong-cold wrong-name; do
-  if sh "$runner" --check-fixture "$tmp/$invalid.log" seed v0.21.2 false; then printf 'invalid fixture accepted: %s\n' "$invalid" >&2; exit 1; fi
+  if sh "$runner" --check-fixture "$tmp/$invalid.log" seed v0.38.0 false; then printf 'invalid fixture accepted: %s\n' "$invalid" >&2; exit 1; fi
 done
-write_valid_log "$tmp/stale-version.log" verify v0.30.4 false
-if sh "$runner" --check-fixture "$tmp/stale-version.log" verify v0.37.0 false; then printf '%s\n' 'stale dependency version accepted' >&2; exit 1; fi
-printf '%s\n' 'upgrade fixture pass/skip/sentinel gates PASS'
+write_valid_log "$tmp/stale-version.log" verify v0.37.0 false
+if sh "$runner" --check-fixture "$tmp/stale-version.log" verify v0.38.0 false; then printf '%s\n' 'stale dependency version accepted' >&2; exit 1; fi
+printf '%s\n' 'restore fixture pass/skip/sentinel gates PASS'
 
 mkdir "$tmp/bin"
 ln -s "$root/deploy/e2e/object-store-contract.test.sh" "$tmp/bin/go"
@@ -344,7 +337,7 @@ for scenario in owned unknown absent; do
 done
 printf '%s\n' 'Apple create-then-error ownership/absence gates PASS'
 
-for command in docker curl git; do ln -s "$root/deploy/e2e/object-store-contract.test.sh" "$tmp/bin/$command"; done
+for command in docker curl; do ln -s "$root/deploy/e2e/object-store-contract.test.sh" "$tmp/bin/$command"; done
 for specification in s3:healthy:0 gcs:healthy:0 azure:healthy:0 s3:emulator-exited:1 s3:proxy-exited:1 s3:missing-mapping:1 s3:external-mapping:1 s3:anonymous-volume:1 s3:tmpfs-missing:1 s3:tmpfs-size:1 s3:tmpfs-permissions:1 s3:tmpfs-query-error:41 s3:legacy-mounts-tmpfs:1 s3:invalid-ip:1 s3:foreign:1 s3:foreign-network:1 s3:network-create-error:17 s3:emulator-create-error:17 s3:proxy-create-error:19 s3:connect-error:23 s3:port-error:29 s3:sdk-failure:37 s3:diagnostic-malformed-json:37 s3:diagnostic-output-format:1 s3:cleanup-error:1; do
   provider=${specification%%:*}
   rest=${specification#*:}
@@ -374,7 +367,7 @@ for specification in s3:healthy:0 gcs:healthy:0 azure:healthy:0 s3:emulator-exit
   fi
   if grep -Fx 'network rm bridge' "$directory/calls" >/dev/null; then exit 1; fi
   if [ "$scenario" = healthy ]; then
-    for marker in 'suite=normal' 'suite=race' 'upgrade=v0.21.2-to-v0.37.0 mode=warm' 'upgrade=v0.21.2-to-v0.37.0 mode=cold'; do
+    for marker in 'suite=normal' 'suite=race' 'restore=v0.38.0 mode=warm' 'restore=v0.38.0 mode=cold'; do
       grep -Fx "provider=$provider $marker PASS" "$directory/output.log" >/dev/null
     done
     case "$provider" in s3) port=4566 ;; gcs) port=4588 ;; azure) port=4577 ;; esac
