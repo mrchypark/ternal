@@ -79,7 +79,9 @@ func run() (err error) {
 	if err := apiServer.ValidateRuntime(bind); err != nil {
 		return err
 	}
-	server := newHTTPServer(bind, apiServer.Router())
+	// The operator challenges the same port as readiness. Never mount its
+	// authenticated endpoint on the relay listener or route it through OIDC.
+	server := newHTTPServer(bind, s.WithGuardProbe(apiServer.Router()))
 	listener, err := net.Listen("tcp", bind)
 	if err != nil {
 		return err

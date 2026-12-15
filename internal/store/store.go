@@ -117,6 +117,15 @@ func (s *Store) OperatorHandler() http.Handler {
 	return http.NotFoundHandler()
 }
 
+// WithGuardProbe lets the SDK answer operator challenges against the same
+// live host that serves SQL. Direct apps have no guard and retain their router.
+func (s *Store) WithGuardProbe(next http.Handler) http.Handler {
+	if app, ok := s.db.db.(managedruntime.App); ok {
+		return managedruntime.WithGuardProbe(next, app)
+	}
+	return next
+}
+
 type NewHost struct {
 	Name       string            `json:"name"`
 	EndpointID string            `json:"endpoint_id"`
@@ -356,6 +365,8 @@ func validateManagedStorage() error {
 func matchManagedStorage(p operator.V1Alpha2RuntimeProfile) error {
 	s := p.Storage
 	c := recoveryStorageFromEnv()
+	// Compare the logical root, not a generation's physical prefix. Rhiza
+	// verifies that prefix against the live assignment and replacement pin.
 	if !p.EmbeddedRuntime || p.ApplicationProtocol != "rhiza-managed-request-append-only/v1" ||
 		s.ObjStoreDurability != "before-ack" || string(s.ObjStoreProvider) != c.Provider ||
 		s.ObjStoreBucket != c.Bucket || s.ObjStorePrefix != c.Prefix ||
@@ -364,6 +375,21 @@ func matchManagedStorage(p operator.V1Alpha2RuntimeProfile) error {
 	}
 	if c.Provider == "azure" && s.ObjStoreAzureStorageAccount != c.Azure.Account {
 		return fmt.Errorf("managed Azure account differs from Ternal configuration")
+	}
+	if p.GuardOnly != nil {
+		if p.GuardOnly.Version != operator.GuardOnlyVersion || p.GuardOnly.SQLSecret != nil || p.GuardOnly.Policy.AllowDataLoss {
+			return fmt.Errorf("managed recovery requires embedded before-ack guard without a SQL Secret")
+		}
+		// The SDK authenticates a challenge with the runtime profile's admin
+		// token. It must not also be a Ternal application credential.
+		if len(s.AdminToken) < 32 || !operator.ValidGuardBearerToken(s.AdminToken) {
+			return fmt.Errorf("managed recovery requires a dedicated bearer token of at least 32 bytes")
+		}
+		for _, key := range []string{"TERNAL_DATA_ADMIN_TOKEN", "TERNAL_SESSION_KEY", "TERNAL_OIDC_CLIENT_SECRET", "TERNAL_RELAY_ACCESS_TOKEN"} {
+			if s.AdminToken == os.Getenv(key) {
+				return fmt.Errorf("managed recovery credential must differ from %s", key)
+			}
+		}
 	}
 	return nil
 }
