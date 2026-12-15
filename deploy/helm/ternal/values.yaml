@@ -68,14 +68,20 @@ data:
   ha:
     peerPort: 9090
 
-# Install the official Rhiza v0.37.0 chart separately in this namespace first.
+# Install the official Rhiza v0.38.0 chart separately in this namespace first.
 # This switch creates a new embedded RhizaCluster, never a second controller.
 operator:
   enabled: false
   # External Secret, key runtime.json, EmbeddedRuntime=true, before-ack.
   runtimeProfileSecret: ""
-  # GuardOnly whole-generation recovery is not available for embedded apps.
-  automaticRecovery: false
+  # New isolated deployment only. Requires an immutable GuardOnly profile,
+  # additional RBAC and an independent Service created after initial readiness.
+  guardOnly: false
+  # Allow the same-namespace L7 proxy labeled ternal.dev/guard-proxy=<release>
+  # only after verifying it rejects /recovery/probe and equivalent paths.
+  trustedGuardProxy: false
+  # Quoted strings only: OFF (manual), A or B (automatic, guarded only).
+  automaticRecovery: "OFF"
 
 # External recovery anchor service: the same image running its own
 # executable, in its own Deployment, so it stays up while the recovered

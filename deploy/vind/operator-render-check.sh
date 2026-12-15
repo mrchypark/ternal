@@ -8,6 +8,7 @@ need() {
 
 need helm
 need yq
+need jq
 chart=${1:-deploy/helm/ternal}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ternal-operator-render.XXXXXX")
 cleanup() {
@@ -52,6 +53,39 @@ test "$(yq '.spec.runtimeProfileRef.name' "$tmp/cr.yaml")" = ternal-profile
 test "$(yq '.spec.applicationProtocol' "$tmp/cr.yaml")" = rhiza-managed-request-append-only/v1
 test "$(yq '.spec.replicas' "$tmp/cr.yaml")" = 3
 test "$(yq '.spec.automaticRecovery' "$tmp/cr.yaml")" = OFF
+for recovery in A B OFF; do
+	managed --set operator.guardOnly=true --set-string operator.automaticRecovery="$recovery" >"$tmp/guard.yaml"
+	test "$(yq "$cr | .spec.automaticRecovery" "$tmp/guard.yaml")" = "$recovery"
+	test "$(yq 'select(.kind=="NetworkPolicy") | .spec.ingress[0].from[0].podSelector.matchLabels."app.kubernetes.io/name"' "$tmp/guard.yaml")" = rhiza-operator
+	test "$(yq 'select(.kind=="NetworkPolicy") | .spec.ingress[0].from | length' "$tmp/guard.yaml")" = 1
+	if grep -Eq '^kind: (Service|HTTPRoute)$' "$tmp/guard.yaml"; then
+		echo 'guarded release must not own a public route or generation Service' >&2
+		exit 1
+	fi
+done
+managed --set operator.guardOnly=true,operator.trustedGuardProxy=true >"$tmp/with-proxy.yaml"
+if managed --set operator.guardOnly=true --api-versions rhiza.mrchypark.dev/v1alpha2/RhizaCluster >"$tmp/missing-secret.yaml" 2>&1; then
+	echo 'guarded API discovery accepted a missing profile Secret' >&2
+	exit 1
+fi
+grep -F 'existing immutable profile Secret' "$tmp/missing-secret.yaml" >/dev/null
+service_renderer=$(dirname "$0")/render-guard-service.sh
+uid=482e38e6-48a4-4892-a79f-e30f1886101e
+yq -o=json "$cr" "$tmp/with-proxy.yaml" | jq --arg uid "$uid" '.metadata.uid=$uid' >"$tmp/source.json"
+sh "$service_renderer" default ternal <"$tmp/source.json" >"$tmp/service.json"
+jq -e --arg uid "$uid" '.spec.selector == {"rhiza.mrchypark.dev/cluster-uid":$uid,"rhiza.mrchypark.dev/generation":"0"}
+  and .spec.ports == [{"name":"http","protocol":"TCP","port":3000,"targetPort":"http"}]' "$tmp/service.json" >/dev/null
+if sh "$service_renderer" wrong-namespace ternal <"$tmp/source.json" >"$tmp/invalid-service.json"; then
+	echo 'accepted a source from a different namespace' >&2
+	exit 1
+fi
+test "$(yq 'select(.kind=="NetworkPolicy") | .spec.ingress[0].from[1].podSelector.matchLabels."ternal.dev/guard-proxy"' "$tmp/with-proxy.yaml")" = ternal
+for bad in 'operator.trustedGuardProxy=true' 'operator.automaticRecovery=A' 'operator.guardOnly=true,gateway.enabled=true,gateway.host=example.invalid,gateway.parentRef.name=app' 'operator.guardOnly=true,transport.managedRelay.enabled=true' 'operator.guardOnly=true,operator.automaticRecovery=unknown'; do
+	if managed --set "$bad" >"$tmp/invalid.yaml" 2>&1; then
+		echo "guarded HA accepted $bad" >&2
+		exit 1
+	fi
+done
 yq '.spec.workload.podTemplate.spec.containers[0]' "$tmp/cr.yaml" >"$tmp/app.yaml"
 test "$(yq '.readinessProbe.httpGet.path' "$tmp/app.yaml")" = /ready
 test "$(yq '.ports[] | select(.name=="peer-quic") | .containerPort' "$tmp/app.yaml")" = 9090

@@ -5,6 +5,26 @@
 {{- fail "managed HA requires image.digest, serviceAccountName=rhiza-managed-host, separate profile and application Secrets, anchor.enabled=false and no image.pullSecrets" -}}
 {{- end -}}
 {{- $port := int .Values.data.ha.peerPort -}}
+{{- $writer := printf "%s@%s" .Values.image.repository .Values.image.digest -}}
+{{- /* On a connected installation verify the external Secret without rendering
+its content into any manifest or error message. Offline render tests separately
+exercise the published SDK. The operator checks the actual Secret on reconcile. */ -}}
+{{- if .Capabilities.APIVersions.Has "rhiza.mrchypark.dev/v1alpha2/RhizaCluster" -}}
+{{- $secret := lookup "v1" "Secret" .Release.Namespace $profile -}}
+{{- if not (and $secret $secret.immutable $secret.data (hasKey $secret.data "runtime.json")) -}}
+{{- fail "managed runtime requires an existing immutable profile Secret containing runtime.json" -}}
+{{- end -}}
+{{- $runtime := index $secret.data "runtime.json" | b64dec | fromJson -}}
+{{- if or (not $runtime.EmbeddedRuntime) (ne (not (empty $runtime.GuardOnly)) .Values.operator.guardOnly) -}}
+{{- fail "runtime.json EmbeddedRuntime or GuardOnly does not match operator settings" -}}
+{{- end -}}
+{{- if .Values.operator.guardOnly -}}
+{{- $guard := $runtime.GuardOnly -}}
+{{- if or (ne $guard.Service .Release.Name) (ne $guard.WriterImage $writer) (ne $guard.Version "before-ack-guard-v1") (hasKey $guard "SQLSecret") (ne $runtime.InitImage "ghcr.io/mrchypark/rhiza-operator@sha256:c7e6734e26f7d94c9ae7294e41944fbb548de95f4be8f2d7645c718ae12c972a") -}}
+{{- fail "guarded profile requires matching official init, embedded writer, Service and BeforeAck policy without SQLSecret" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if or (lt $port 1) (gt $port 65535) (eq $port 3000) -}}
 {{- fail "data.ha.peerPort must be a valid port distinct from HTTP" -}}
 {{- end -}}
@@ -27,7 +47,7 @@ spec:
     name: {{ $profile | quote }}
     key: runtime.json
   replicas: 3
-  automaticRecovery: "OFF"
+  automaticRecovery: {{ .Values.operator.automaticRecovery | quote }}
   deletionPolicy: Orphan
   workload:
     podTemplate:
@@ -57,7 +77,7 @@ spec:
         {{- end }}
         containers:
           - name: ternal-api
-            image: {{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}
+            image: {{ $writer | quote }}
             ports:
               - {name: http, containerPort: 3000, protocol: TCP}
               - {name: peer-quic, containerPort: {{ $port }}, protocol: UDP}

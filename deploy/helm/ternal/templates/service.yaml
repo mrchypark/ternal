@@ -1,3 +1,6 @@
+{{- /* Guarded routing belongs to the independent Service; the operator changes
+its exact cluster UID selector at cutover. Never route to both generations. */ -}}
+{{- if not .Values.operator.guardOnly }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -14,3 +17,4 @@ spec:
     - name: http
       port: {{ .Values.service.port }}
       targetPort: http
+{{- end }}

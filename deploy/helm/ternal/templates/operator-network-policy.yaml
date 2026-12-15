@@ -22,8 +22,22 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-    # Application HTTP API - open to cluster (services, ingress, gateways).
+    {{- if $operator.guardOnly }}
+    # Guard probes share the readiness listener. Permit only the dedicated
+    # namespace's official controller until a separate L7 boundary is in place.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: rhiza-operator
+        {{- if $operator.trustedGuardProxy }}
+        - podSelector:
+            matchLabels:
+              ternal.dev/guard-proxy: {{ .Release.Name | quote }}
+        {{- end }}
+      ports:
+    {{- else }}
     - ports:
+    {{- end }}
         - port: 3000
           protocol: TCP
     # Peer UDP among voters of this managed application only.

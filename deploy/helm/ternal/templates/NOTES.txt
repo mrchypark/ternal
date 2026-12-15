@@ -1,5 +1,11 @@
+{{- if .Values.operator.guardOnly }}
+  Guarded: no Helm-owned Service. After all three source voters are ready,
+  create the dedicated {{ .Release.Name }} Service using the live CR UID.
+  Review docs/rhiza-ha.md before installation. Keep /recovery/probe private.
+{{- else }}
 Port-forward:
   kubectl port-forward svc/{{ .Release.Name }} {{ .Values.service.port }}:{{ .Values.service.port }}
+{{- end }}
 
 {{- if (default dict .Values.goauthy).enabled }}
 OIDC MODE: bundled ({{ include "ternal.goauthyName" . }} -> {{ include "ternal.goauthyIssuer" . }})
@@ -36,11 +42,16 @@ DATA MODE: {{ default "standalone" .Values.data.mode }}
 {{- end }}
 {{- if eq (default "standalone" .Values.data.mode) "ha" }}
 {{- if .Values.operator.enabled }}
-  The separately installed official Rhiza v0.37.0 Operator owns the embedded
+  The separately installed official Rhiza v0.38.0 Operator owns the embedded
   Deployment, its three initial voters, identity handoff, membership and PDB.
   Confirm EmbeddedRuntime=true and before-ack in the external runtime profile.
   Check status.appliedVoterCount and /ready. Do not scale or replace Pods by hand.
-  Automatic whole-generation recovery is unavailable for embedded apps.
+{{- if .Values.operator.guardOnly }}
+  GuardOnly: recovery mode {{ .Values.operator.automaticRecovery }}. Verify the
+  embedded-guard-armed annotation for automatic recovery. No recovery chaining.
+{{- else }}
+  Ordinary embedded mode does not perform whole-generation recovery.
+{{- end }}
 {{- else }}
   Three embedded voters use emptyDir-backed local WAL and identity state, the
   {{ .Release.Name }}-data headless Service, fixed Secret-backed membership,

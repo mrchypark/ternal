@@ -20,9 +20,12 @@ func TestEmbeddedClusterRender(t *testing.T) {
 	const data = `{
 		"ApplicationProtocol":"rhiza-managed-request-append-only/v1",
 		"EvidenceFormat":"rhiza-managed-request-append-only/v1",
-		"InitImage":"ghcr.io/mrchypark/rhiza-operator:v0.37.0",
+		"InitImage":"ghcr.io/mrchypark/rhiza-operator@sha256:c7e6734e26f7d94c9ae7294e41944fbb548de95f4be8f2d7645c718ae12c972a",
 		"ProfileSecretName":"ternal-profile","PeerPort":9090,"EmbeddedRuntime":true,
-		"Storage":{"enable_reconfiguration":true,"admin_token":"fixture-only",
+		"GuardOnly":{"Version":"before-ack-guard-v1","Service":"ternal",
+			"WriterImage":"ghcr.io/mrchypark/ternal@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"Policy":{"failureGraceSeconds":60,"cooldownSeconds":600,"maxRecoveriesPerDay":1}},
+		"Storage":{"enable_reconfiguration":true,"admin_token":"fixture-only-do-not-use-in-an-actual-deployment",
 			"objstore_provider":"s3","objstore_endpoint":"store.invalid:9000",
 			"objstore_bucket":"archive","objstore_prefix":"managed/fixture","objstore_durability":"before-ack"}
 	}`
@@ -36,7 +39,7 @@ func TestEmbeddedClusterRender(t *testing.T) {
 		"--set", "data.mode=ha,data.clusterID=fixture,data.trustAnchorConfigMap=trust",
 		"--set", "data.objectStore.provider=s3,data.objectStore.endpoint=store.invalid:9000,data.objectStore.bucket=archive",
 		"--set", "secrets.existingSecret=app,serviceAccountName=rhiza-managed-host,oidc.caConfigMap=issuer-ca",
-		"--set", "operator.enabled=true,operator.runtimeProfileSecret=ternal-profile")
+		"--set", "operator.enabled=true,operator.guardOnly=true,operator.automaticRecovery=A,operator.runtimeProfileSecret=ternal-profile")
 	yaml, err := render.CombinedOutput()
 	if err != nil {
 		t.Fatalf("helm: %v: %s", err, yaml)
@@ -62,5 +65,19 @@ func TestEmbeddedClusterRender(t *testing.T) {
 	}
 	if pod["serviceAccountName"] != "rhiza-managed-host" || pod["automountServiceAccountToken"] != true {
 		t.Fatal("managed host lacks its expected ServiceAccount token for the trust anchor")
+	}
+	app := pod["containers"].([]map[string]any)[0]
+	guards := 0
+	for _, entry := range app["env"].([]any) {
+		if env, ok := entry.(map[string]any); ok && env["name"] == operator.GenerationGuardEnv && env["value"] == operator.GuardOnlyVersion {
+			guards++
+		}
+	}
+	if guards != 1 || app["image"] != profile.GuardOnly.WriterImage || s.PersistentVolume != nil {
+		t.Fatal("expected exactly one controller-injected guard and the pinned NoPVC application")
+	}
+	profile.GuardOnly.WriterImage = "example.invalid/untrusted@sha256:" + strings.Repeat("b", 64)
+	if _, err := operator.V1Alpha2ManagedSQLPodSpec(ref, profile, s.Workload.PodTemplate.Spec.Containers, s.RuntimeProfileRef.Key); err == nil {
+		t.Fatal("guard accepted a different writer image")
 	}
 }

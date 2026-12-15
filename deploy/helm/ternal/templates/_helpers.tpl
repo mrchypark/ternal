@@ -244,8 +244,28 @@
 {{- if and $operatorEnabled (not $haMode) -}}
 {{- fail "operator.enabled requires data.mode=ha" -}}
 {{- end -}}
-{{- if $operator.automaticRecovery -}}
-{{- fail "operator.automaticRecovery is not supported in this release" -}}
+{{- if or (not (kindIs "bool" $operator.guardOnly)) (not (has $operator.automaticRecovery (list "OFF" "A" "B"))) -}}
+{{- fail "operator.guardOnly must be boolean and operator.automaticRecovery must be OFF, A or B" -}}
+{{- end -}}
+{{- if and (ne $operator.automaticRecovery "OFF") (not $operator.guardOnly) -}}
+{{- fail "automatic recovery requires operator.guardOnly=true" -}}
+{{- end -}}
+{{- if or (not (kindIs "bool" $operator.trustedGuardProxy)) (and $operator.trustedGuardProxy (not $operator.guardOnly)) -}}
+{{- fail "operator.trustedGuardProxy requires GuardOnly and an explicit boolean" -}}
+{{- end -}}
+{{- if $operator.guardOnly -}}
+{{- if ne (int .Values.service.port) 3000 -}}
+{{- fail "GuardOnly requires service.port=3000" -}}
+{{- end -}}
+{{- if not $operatorEnabled -}}
+{{- fail "operator.guardOnly requires operator.enabled=true" -}}
+{{- end -}}
+{{- if or .Values.gateway.enabled .Values.transport.managedRelay.enabled -}}
+{{- fail "GuardOnly requires private HTTP and independent service routing; disable gateway and bundled relay" -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" .Release.Name) -}}
+{{- fail "GuardOnly requires a DNS service label as the release name" -}}
+{{- end -}}
 {{- end -}}
 {{- if $localMode -}}
 {{- if not $imageDigest -}}
