@@ -49,17 +49,19 @@ Account are admission boundaries; do not reuse the API or historical Operator
 ServiceAccount. Preserve the trust lifecycle evidence during rollback or
 recovery. Unknown holder, trust, or archive continuity is a stop condition.
 
-## Managed HA prerequisites (not yet deployable with the current guard)
+## Managed HA admission prerequisites
 
-**Stop before installing the Ternal CR.** The official v0.38.0 Operator
-mounts the `rhiza-managed-host` token and injects two init containers,
-`rhiza-prepare-identity` and `rhiza-await-bootstrap-plan`. The existing
-[trustguard renderer](../deploy/security/render_trustguard.py) requires zero
-init containers on the protected API account in non-Local modes. Its workload
-and Pod admission policies therefore reject the managed Deployment. The
-Local initializer exception is not applicable. This is an admission blocker,
-not a missing storage credential. Do not disable admission, omit the anchor,
-mislabel the workload as Local, or grant broad ConfigMap permissions.
+The [base trustguard](../deploy/security/render_trustguard.py) still requires
+zero init containers on non-Local API workloads. **Do not apply that base
+alone to a managed host.** For a fresh, dedicated namespace, the opt-in
+[managed overlay](../deploy/security/render-managed-trustguard.sh) accepts
+the v0.38.0 Operator's ordered `rhiza-prepare-identity` and
+`rhiza-await-bootstrap-plan` pair on `rhiza-managed-host`. It pins their
+image, invocation, identity inputs and mounts, including the replacement
+writer's extra pin verification argument. It also validates the application
+configuration and creator/owner chain. The Local initializer exception is
+unrelated. Do not disable admission, omit the anchor, mislabel the workload
+as Local, or grant broad ConfigMap permissions.
 
 The official host Role alone does not grant access to the Ternal anchor.
 The minimum *additional* namespaced Role rule for the host, bound to
@@ -93,15 +95,14 @@ the application. Kubernetes RBAC cannot distinguish the containers using
 that credential. Pinning initializer names or allowing any Pod with a
 `RhizaCluster` owner reference is insufficient.
 
-The existing guard does not establish which admission identities may create
-the Deployment, ReplicaSets and Pods. Its scope does not include the
-`RhizaCluster` or the runtime profile Secret. The official [operator role](https://github.com/mrchypark/rhiza/blob/v0.38.0/deploy/helm/rhiza-operator/templates/rbac.yaml)
-can both mutate Deployments and create/delete Secrets. Before authorizing
-this trust expansion, designate and verify the controller identities for
-each link of the chain, pin the approved CR, profile and bootstrap inputs,
-and test that a directly submitted lookalike Pod is denied even with copied
-labels and owner references. An immutable Secret alone does not prevent
-deletion and recreation under the same name. If the initializer processes
+The official [operator role](https://github.com/mrchypark/rhiza/blob/v0.38.0/deploy/helm/rhiza-operator/templates/rbac.yaml)
+can both mutate Deployments and create/delete Secrets. Use a dedicated
+operator account and namespace. Restrict access to that account, including
+impersonation, token issuance, exec and arbitrary workload creation; protect
+the namespace labels and admission policies. Verify the controller identities
+for each link of the chain. This profile expects separate Kubernetes
+`deployment-controller` and `replicaset-controller` service accounts in
+`kube-system`; a shared controller identity is not equivalent. If the initializer processes
 must not have anchor write authority, use a separately authenticated anchor
 service or a host contract with process-specific credentials; an exception
 to the existing init-container rule cannot provide that isolation.
@@ -174,6 +175,48 @@ endpoint, bucket, prefix, and isolated credentials. Verify conditional HEAD
 support. Do not set `GuardOnly.SQLSecret`, expose the token in values, or
 inject generation variables. Connected Helm installations check the Secret;
 offline rendering alone cannot verify Secret immutability or contents.
+
+### Generate and install the managed guard first
+
+Use a private workspace (mode 0700, `umask 077`). Prepare the official
+Operator/RBAC and profile Secret in the dedicated namespace, but **do not
+create the source RhizaCluster yet**. Use the reviewed chart values and
+controller identity, not a template supplied by the installing workload.
+Prepare these JSON files privately:
+
+- `base.json`: the base renderer's HA List, with `--data-mode ha`,
+  `--service-account rhiza-managed-host`, a distinct recovery service
+  account, the matching anchor, cluster and storage binding, and the single
+  approved application digest. Never reapply a bootstrap anchor after use.
+- `cluster.json`: the single offline Helm `RhizaCluster` (not a List)
+  rendered from the exact approved install values.
+- `profile.json`: the immutable Secret fetched from the installation
+  namespace, with the base64-encoded `data["runtime.json"]`. Never print
+  it, commit it, or include it in logs or CI artifacts.
+
+```sh
+sh deploy/security/render-managed-trustguard.sh \
+  base.json cluster.json profile.json "$operator_service_account" "$installer_username" \
+  > managed.json
+```
+
+Use the unqualified same-namespace Operator SA name `rhiza-operator` and
+the exact authenticated Kubernetes username creating the source CR. The
+launcher includes the [controller overlay](../deploy/security/managed-controller.jq)
+automatically. Install and verify the pinned official `rhiza-operator`
+Deployment **before** applying these policies: the overlay freezes this
+Deployment, constrains its controller-created children, and blocks external
+scaling of guarded workloads. Never install just one of the two filters.
+Inspect the
+generated policies, install the guarded List **instead of** the base and
+verify every binding is active, without CEL errors, before installing the
+approved CR. Test rejection of lookalike Pods with copied labels and owner
+references and of unauthorized profile changes. The managed overlay
+protects the already installed profile against replacement and restricts
+source and recovery CR creation. Do not use Helm upgrades or uninstall to
+replace this protected state. For disposable lab cleanup, first isolate the
+namespace and stop its writers; remove only the test-specific protections
+before deleting the protected resources. Remove all private input files.
 
 Apply the [additional GuardOnly RBAC](https://github.com/mrchypark/rhiza/blob/v0.38.0/deploy/operator/guard-only-rbac.yaml)
 only after review. Bind the actual dedicated namespace and Service, omit
