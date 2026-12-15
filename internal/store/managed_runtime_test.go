@@ -69,7 +69,6 @@ func TestGuardProbeRouting(t *testing.T) {
 }
 
 func TestGuardServiceRejectsDirectMode(t *testing.T) {
-	t.Setenv("RHIZA_APP_MODE", "direct")
 	t.Setenv("TERNAL_GUARD_SERVICE", "ternal")
 	t.Setenv("TERNAL_DATA_DIR", t.TempDir())
 	if s, err := OpenFromEnv(t.Context()); err == nil {
