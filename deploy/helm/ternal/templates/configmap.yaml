@@ -105,7 +105,7 @@ data:
   TERNAL_OBJECT_STORE_PROVIDER: {{ $objectStore.provider | quote }}
   TERNAL_OBJECT_STORE_ENDPOINT: {{ default "" $objectStore.endpoint | quote }}
   TERNAL_OBJECT_STORE_BUCKET: {{ $objectStoreBucket | quote }}
-  TERNAL_OBJECT_STORE_PREFIX: {{ default (printf "clusters/%s" $clusterID) $objectStore.prefix | quote }}
+  TERNAL_OBJECT_STORE_PREFIX: {{ include "ternal.storageRoot" . | quote }}
   TERNAL_OBJECT_STORE_REGION: {{ default "" $objectStore.region | quote }}
   TERNAL_OBJECT_STORE_INSECURE: {{ ternary "true" "false" ($objectStore.insecure | default false) | quote }}
   TERNAL_OBJECT_STORE_DURABILITY: {{ default "before-ack" $objectStore.durability | quote }}

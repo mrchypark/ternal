@@ -17,15 +17,16 @@ func TestEmbeddedClusterRender(t *testing.T) {
 			t.Skipf("%s is required to render the chart", tool)
 		}
 	}
-	profile, err := operator.DecodeV1Alpha2RuntimeProfile(strings.NewReader(`{
+	const data = `{
 		"ApplicationProtocol":"rhiza-managed-request-append-only/v1",
 		"EvidenceFormat":"rhiza-managed-request-append-only/v1",
 		"InitImage":"ghcr.io/mrchypark/rhiza-operator:v0.37.0",
 		"ProfileSecretName":"ternal-profile","PeerPort":9090,"EmbeddedRuntime":true,
 		"Storage":{"enable_reconfiguration":true,"admin_token":"fixture-only",
 			"objstore_provider":"s3","objstore_endpoint":"store.invalid:9000",
-			"objstore_bucket":"archive","objstore_prefix":"clusters/fixture","objstore_durability":"before-ack"}
-	}`))
+			"objstore_bucket":"archive","objstore_prefix":"managed/fixture","objstore_durability":"before-ack"}
+	}`
+	profile, err := operator.DecodeV1Alpha2RuntimeProfile(strings.NewReader(data))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -49,7 +49,8 @@ data:
     provider: ""
     endpoint: ""
     bucket: ""
-    # Empty defaults to clusters/<clusterID>.
+    # Empty defaults to clusters/<clusterID> for direct mode, managed/<clusterID>
+    # for the Operator. Its profile must specify this same root (clusters is reserved).
     prefix: ""
     region: ""
     insecure: false

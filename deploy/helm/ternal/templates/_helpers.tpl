@@ -1,10 +1,20 @@
+{{- define "ternal.storageRoot" -}}
+{{- $cluster := default "ternal" .Values.data.clusterID -}}
+{{- $base := ternary "managed" "clusters" .Values.operator.enabled -}}
+{{- $root := default (printf "%s/%s" $base $cluster) .Values.data.objectStore.prefix -}}
+{{- if and .Values.operator.enabled (has "clusters" (splitList "/" $root)) -}}
+{{- fail "managed object storage prefix must not contain the reserved clusters component" -}}
+{{- end -}}
+{{- $root -}}
+{{- end -}}
+
 {{- define "ternal.dataIdentity" -}}
 {{- $data := default dict .Values.data -}}
 {{- $mode := default "standalone" $data.mode -}}
 {{- $clusterID := default "ternal" $data.clusterID -}}
 {{- $schemaVersion := int $data.schemaVersion -}}
 {{- $objectStore := default dict $data.objectStore -}}
-{{- $prefix := default (printf "clusters/%s" $clusterID) $objectStore.prefix -}}
+{{- $prefix := include "ternal.storageRoot" . -}}
 {{- $memberIDs := "" -}}
 {{- $peerPort := 0 -}}
 {{- if eq $mode "ha" -}}

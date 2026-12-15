@@ -61,7 +61,8 @@ if grep -Eq 'kind: (Deployment|StatefulSet|PodDisruptionBudget|PersistentVolumeC
 	echo 'managed workload duplicates controller-owned resources or injects unsafe variables' >&2
 	exit 1
 fi
-for bad in 'operator.automaticRecovery=true' 'operator.runtimeProfileSecret=ternal-runtime' 'serviceAccountName=default' 'data.ha.peerPort=3000' 'image.digest='; do
+test "$(yq '.env[] | select(.name=="TERNAL_OBJECT_STORE_PREFIX") | .value' "$tmp/app.yaml")" = managed/ternal-ha-a1
+for bad in 'operator.automaticRecovery=true' 'operator.runtimeProfileSecret=ternal-runtime' 'serviceAccountName=default' 'data.ha.peerPort=3000' 'image.digest=' 'data.objectStore.prefix=old/clusters/existing'; do
 	case "$bad" in operator.automaticRecovery=*) flag=--set ;; *) flag=--set-string ;; esac
 	if managed "$flag" "$bad" >"$tmp/invalid.yaml" 2>&1; then
 		echo "managed HA accepted $bad" >&2
