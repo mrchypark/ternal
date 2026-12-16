@@ -65,7 +65,7 @@ if not uses or any(re.fullmatch(r"[^@]+@[0-9a-f]{40}", action) is None for actio
 
 ci_jobs = (
     "guard",
-    "lint-contracts",
+    "build-contracts",
     "go-test",
     "go-build",
     "scratch-init",
@@ -95,7 +95,7 @@ for required in (
     if required not in guard:
         raise SystemExit(f"CI guard lost a fast mandatory gate: {required}")
 
-lint = job_sources["lint-contracts"]
+go_test = job_sources["go-test"]
 for required in (
     "go vet ./...",
     'test -z "$(gofmt -l cmd internal)"',
@@ -103,6 +103,26 @@ for required in (
     "python3 deploy/security/render_trustguard_test.py",
     "sh deploy/security/managed-trustguard.test.sh",
     "sh deploy/security/managed-controller.test.sh",
+    "go test -race -count=1 -timeout=10m ./...",
+):
+    if required not in go_test:
+        raise SystemExit(f"CI Go test/lint job lost a mandatory gate: {required}")
+for required in (
+    "https://get.helm.sh/helm-v4.2.3-linux-amd64.tar.gz",
+    "e9b88b4ee95b18c706839c28d3a0220e5bc470e9cd9262410c90793c45ff8b7c",
+    "https://github.com/mikefarah/yq/releases/download/v4.53.3/yq_linux_amd64",
+    "fa52a4e758c63d38299163fbdd1edfb4c4963247918bf9c1c5d31d84789eded4",
+):
+    if required not in go_test:
+        raise SystemExit(f"CI Go test/lint pinned tool is missing: {required}")
+if "go build " in go_test or "docker build" in go_test:
+    raise SystemExit("CI race tests must run independently of builds and Docker probes")
+
+contracts = job_sources["build-contracts"]
+for required in (
+    "go build -trimpath -o dist/bin/ternal-api ./cmd/ternal-api",
+    "go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl",
+    "go build -trimpath -o dist/bin/ternal-agent ./cmd/ternal-agent",
     "sh deploy/agent/build-pigeons-native.test.sh",
     "sh deploy/agent/package-linux-amd64.test.sh",
     "sh deploy/cli/package-linux-amd64.test.sh",
@@ -115,26 +135,16 @@ for required in (
     "sh deploy/pigeons-smoke/transport-matrix.test.sh",
     "sh deploy/release/qualify-native-archives.test.sh",
     "sh deploy/vind/helm-render-check.sh",
-    "go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl",
 ):
-    if required not in lint:
-        raise SystemExit(f"CI lint/contract job lost a mandatory gate: {required}")
-if lint.index("go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl") > lint.index("sh deploy/cli/package-linux-amd64.test.sh"):
+    if required not in contracts:
+        raise SystemExit(f"CI build/contract job lost a mandatory gate: {required}")
+if contracts.index("go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl") > contracts.index("sh deploy/cli/package-linux-amd64.test.sh"):
     raise SystemExit("CI packaging contract must build its real CLI input before testing it")
 
-go_test = job_sources["go-test"]
-if "go test -race -count=1 -timeout=10m ./..." not in go_test:
-    raise SystemExit("CI race test job lost the mandatory Go test command")
-if "go build " in go_test or "docker build" in go_test:
-    raise SystemExit("CI race tests must run independently of builds and Docker probes")
-
 build = job_sources["go-build"]
-if "fail-fast: true" not in build or "target: [host, linux-amd64, linux-arm64]" not in build:
-    raise SystemExit("CI Go build matrix must run all targets in parallel with fail-fast")
+if "fail-fast: true" not in build or "target: [linux-amd64, linux-arm64]" not in build:
+    raise SystemExit("CI Go cross-build matrix must run both Linux targets in parallel with fail-fast")
 for required in (
-    "go build -trimpath -o dist/bin/ternal-api ./cmd/ternal-api",
-    "go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl",
-    "go build -trimpath -o dist/bin/ternal-agent ./cmd/ternal-agent",
     'CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "dist/bin/ternal-api-linux-$arch" ./cmd/ternal-api',
     'CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "dist/bin/ternal-anchor-linux-$arch" ./cmd/ternal-anchor',
 ):
@@ -211,14 +221,10 @@ if (
 scratch = job_sources["scratch-init"]
 if "uses: actions/setup-go@" in scratch:
     raise SystemExit("CI scratch image job must not restore the host Go cache")
+if "docker/build-push-action" in scratch or "cache-to: type=gha" in scratch:
+    raise SystemExit("CI scratch must use the production Dockerfile directly without cache-upload overhead")
 for required in (
-    "uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f",
-    "uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8",
-    "load: true",
-    "push: false",
-    "cache-from: type=gha,scope=ternal-ci-scratch",
-    "cache-to: type=gha,mode=max,scope=ternal-ci-scratch",
-    "labels: ternal.probe.owner=${{ env.PROBE_OWNER }}",
+    'docker build --tag "$image" --label "ternal.probe.owner=$owner" .',
     "for command in local-preflight local-restore; do",
     'timeout --kill-after=5s 60s docker run --name "$name"',
     '--label "ternal.probe.owner=$owner" --rm --network none --read-only --cap-drop=ALL',
@@ -227,20 +233,23 @@ for required in (
 ):
     if required not in scratch:
         raise SystemExit(f"CI scratch command probe is missing: {required}")
+absence = next(part for part in re.split(r"(?m)^      - name: ", scratch) if "Verify scratch probe image is absent" in part)
+if 'test -z "$ids"' not in absence:
+    raise SystemExit("CI scratch probe must reject a pre-existing image before building")
+build_step = next(part for part in re.split(r"(?m)^      - name: ", scratch) if "Build scratch probe image" in part)
+if "        if:" in build_step or "continue-on-error:" in build_step:
+    raise SystemExit("CI scratch image build must not be optional")
 probe = next(part for part in re.split(r"(?m)^      - name: ", scratch) if "Verify scratch init command dispatch" in part)
 if re.search(r"(?m)^        (?:if|continue-on-error):", probe):
     raise SystemExit("CI scratch command probe must not be optional")
 if 'test -n "$ids"' not in probe or 'test "$label" = "$owner"' not in probe:
-    raise SystemExit("CI scratch probe must verify the loaded image and its owner label")
-absence = next(part for part in re.split(r"(?m)^      - name: ", scratch) if "Verify scratch probe image is absent" in part)
-if 'test -z "$ids"' not in absence:
-    raise SystemExit("CI scratch probe must reject a pre-existing image before Buildx loads it")
+    raise SystemExit("CI scratch probe must verify the built image and its owner label")
 if not (
     scratch.index("Verify scratch probe image is absent")
     < scratch.index("Build scratch probe image")
     < scratch.index("Verify scratch init command dispatch")
 ):
-    raise SystemExit("CI scratch image absence, Buildx load, and probe order changed")
+    raise SystemExit("CI scratch image absence, build, and probe order changed")
 cleanup = next(part for part in re.split(r"(?m)^      - name: ", scratch) if "Verify scratch probe cleanup" in part)
 if "        if: ${{ always() }}" not in cleanup:
     raise SystemExit("CI scratch cleanup must run even after a failed or cancelled build")

@@ -33,7 +33,7 @@ jobs:
           python3 deploy/release/tag-release-workflow.test.py
           sh deploy/release/verify-candidate-capsule.test.sh
 
-  lint-contracts:
+  build-contracts:
     needs: guard
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -49,7 +49,61 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Install pinned verification tools
+      - name: Install pinned packaging tools
+        run: |
+          install -d "$RUNNER_TEMP/ternal-tools"
+          curl --fail --location --silent --show-error \
+            --output "$RUNNER_TEMP/ternal-tools/helm.tar.gz" \
+            https://get.helm.sh/helm-v4.2.3-linux-amd64.tar.gz
+          echo "e9b88b4ee95b18c706839c28d3a0220e5bc470e9cd9262410c90793c45ff8b7c  $RUNNER_TEMP/ternal-tools/helm.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/ternal-tools/helm.tar.gz" \
+            -C "$RUNNER_TEMP/ternal-tools" --strip-components=1 linux-amd64/helm
+          curl --fail --location --silent --show-error \
+            --output "$RUNNER_TEMP/ternal-tools/yq" \
+            https://github.com/mikefarah/yq/releases/download/v4.53.3/yq_linux_amd64
+          echo "fa52a4e758c63d38299163fbdd1edfb4c4963247918bf9c1c5d31d84789eded4  $RUNNER_TEMP/ternal-tools/yq" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/ternal-tools/helm" "$RUNNER_TEMP/ternal-tools/yq"
+          echo "$RUNNER_TEMP/ternal-tools" >> "$GITHUB_PATH"
+
+      - name: Build host binaries
+        run: |
+          mkdir -p dist/bin
+          go build -trimpath -o dist/bin/ternal-api ./cmd/ternal-api
+          go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl
+          go build -trimpath -o dist/bin/ternal-agent ./cmd/ternal-agent
+
+      - name: Verify packaging and deployment contracts
+        run: |
+          sh deploy/agent/build-pigeons-native.test.sh
+          sh deploy/agent/package-linux-amd64.test.sh
+          sh deploy/cli/package-linux-amd64.test.sh
+          sh deploy/e2e/kiri-oidc-e2e-20261204/client-flow.test.sh
+          sh deploy/e2e/object-store-contract.test.sh
+          sh deploy/backup/local-backup.test.sh
+          sh deploy/backup/local-backup-restore.test.sh
+          sh deploy/k8s-secret-helpers.test.sh
+          sh deploy/e2e/local-go-smoke.sh
+          sh deploy/pigeons-smoke/transport-matrix.test.sh
+          sh deploy/release/qualify-native-archives.test.sh
+          sh deploy/vind/helm-render-check.sh
+
+  go-test:
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install pinned static-check tools
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           install -d "$RUNNER_TEMP/ternal-tools"
@@ -75,41 +129,7 @@ jobs:
           go vet ./...
           "$(go env GOPATH)/bin/actionlint" -shellcheck '' -pyflakes ''
 
-      - name: Verify packaging and deployment contracts
-        run: |
-          # package-unix.test.sh exercises the actual built CLI binary.
-          mkdir -p dist/bin
-          go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl
-          sh deploy/agent/build-pigeons-native.test.sh
-          sh deploy/agent/package-linux-amd64.test.sh
-          sh deploy/cli/package-linux-amd64.test.sh
-          sh deploy/e2e/kiri-oidc-e2e-20261204/client-flow.test.sh
-          sh deploy/e2e/object-store-contract.test.sh
-          sh deploy/backup/local-backup.test.sh
-          sh deploy/backup/local-backup-restore.test.sh
-          sh deploy/k8s-secret-helpers.test.sh
-          sh deploy/e2e/local-go-smoke.sh
-          sh deploy/pigeons-smoke/transport-matrix.test.sh
-          sh deploy/release/qualify-native-archives.test.sh
-          sh deploy/vind/helm-render-check.sh
-
-  go-test:
-    needs: guard
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out source
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Test and build Go binaries
+      - name: Run Go race suite
         run: go test -race -count=1 -timeout=10m ./...
 
   go-build:
@@ -119,7 +139,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        target: [host, linux-amd64, linux-arm64]
+        target: [linux-amd64, linux-arm64]
     steps:
       - name: Check out source
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
@@ -132,16 +152,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Build host binaries
-        if: matrix.target == 'host'
-        run: |
-          mkdir -p dist/bin
-          go build -trimpath -o dist/bin/ternal-api ./cmd/ternal-api
-          go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl
-          go build -trimpath -o dist/bin/ternal-agent ./cmd/ternal-agent
-
       - name: Build Linux static binaries
-        if: startsWith(matrix.target, 'linux-')
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -165,9 +176,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-
       - name: Verify scratch probe image is absent
         run: |
           image="$PROBE_IMAGE"
@@ -175,15 +183,10 @@ jobs:
           test -z "$ids"
 
       - name: Build scratch probe image
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: .
-          load: true
-          push: false
-          tags: ${{ env.PROBE_IMAGE }}
-          labels: ternal.probe.owner=${{ env.PROBE_OWNER }}
-          cache-from: type=gha,scope=ternal-ci-scratch
-          cache-to: type=gha,mode=max,scope=ternal-ci-scratch
+        run: |
+          owner="$PROBE_OWNER"
+          image="$PROBE_IMAGE"
+          docker build --tag "$image" --label "ternal.probe.owner=$owner" .
 
       - name: Verify scratch init command dispatch
         timeout-minutes: 15
@@ -364,7 +367,7 @@ jobs:
     if: ${{ always() }}
     needs:
       - guard
-      - lint-contracts
+      - build-contracts
       - go-test
       - go-build
       - scratch-init
