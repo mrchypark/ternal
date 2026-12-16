@@ -1,0 +1,126 @@
+name: Windows CLI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-cli-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-amd64
+            runner: windows-2025
+          - platform: windows-arm64
+            runner: windows-11-arm
+    steps:
+      - name: Check out source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --no-self-update
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default 1.100.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test Windows Go transport identity and CLI
+        shell: pwsh
+        run: |
+          go test -count=1 ./internal/transportidentity ./cmd/ternalctl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build and package Windows CLI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path dist/bin -Force | Out-Null
+          go build -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' -o dist/bin/ternalctl.exe ./cmd/ternalctl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./deploy/agent/build-pigeons-windows.ps1
+          if (-not $?) { exit 1 }
+          $env:TERNAL_TRANSPORT_BIN = "dist/pigeons-${{ matrix.platform }}.exe"
+          ./deploy/cli/package-windows.ps1
+          if (-not $?) { exit 1 }
+          $archive = "dist/ternalctl-${{ matrix.platform }}.zip"
+          $first = Join-Path $env:RUNNER_TEMP "first-${{ matrix.platform }}.zip"
+          Copy-Item -LiteralPath $archive -Destination $first
+          ./deploy/cli/package-windows.ps1 | Out-Null
+          if (-not $?) { exit 1 }
+          $firstHash = (Get-FileHash -LiteralPath $first -Algorithm SHA256).Hash
+          $secondHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($firstHash -cne $secondHash) { throw 'Windows archive is not reproducible' }
+          Remove-Item -LiteralPath $first -Force
+
+      - name: Smoke-test packaged Windows CLI and transport
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $work = Join-Path $env:RUNNER_TEMP ("ternal-windows-smoke-" + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $work | Out-Null
+          try {
+            $archive = "dist/ternalctl-${{ matrix.platform }}.zip"
+            $bundleName = "ternalctl-${{ matrix.platform }}"
+            Expand-Archive -LiteralPath $archive -DestinationPath $work
+            $bundle = Join-Path $work $bundleName
+            foreach ($name in @('ternalctl.exe', 'pigeons.exe', 'LICENSE.pigeons', 'README.txt')) {
+              if (-not (Test-Path -LiteralPath (Join-Path $bundle $name) -PathType Leaf)) {
+                throw "missing packaged file: $name"
+              }
+            }
+            $cli = Join-Path $bundle 'ternalctl.exe'
+            $bridge = Join-Path $bundle 'pigeons.exe'
+            $keyDir = Join-Path $work 'keys'
+            $first = (& $cli transport-identity --key-dir $keyDir | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or $first -notmatch '^[0-9a-f]{64}$') {
+              throw "transport-identity failed: $first"
+            }
+            $second = (& $cli transport-identity --key-dir $keyDir | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or $second -cne $first) {
+              throw 'transport identity was not preserved'
+            }
+            $checked = (& $bridge check-identity --key-dir $keyDir --expected-id $first | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or $checked -cne $first) {
+              throw "packaged bridge rejected persisted identity: $checked"
+            }
+            & $bridge check-identity --key-dir $keyDir --expected-id ('0' * 64) 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+              throw 'packaged bridge accepted a mismatched identity'
+            }
+            Write-Output "Windows CLI packaged smoke test passed: $first"
+          } finally {
+            Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload verified Windows CLI archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ matrix.platform }}-verified
+          path: dist/ternalctl-${{ matrix.platform }}.zip
+          if-no-files-found: error
+          retention-days: 7
+

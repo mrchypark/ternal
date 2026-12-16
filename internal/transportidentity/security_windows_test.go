@@ -10,7 +10,6 @@ import (
 )
 
 func TestWindowsLoadRecoveryAndInvalidKeys(t *testing.T) {
-	t.Skip("Windows key lifecycle remains fail-closed until concurrent recovery is verified")
 	dir := t.TempDir()
 	private := filepath.Join(dir, "pigeons_ed25519")
 	public := private + ".pub"

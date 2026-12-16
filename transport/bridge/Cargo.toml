@@ -14,6 +14,16 @@ z32 = "1.3"
 [dev-dependencies]
 tempfile = "3"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
+
 [patch.crates-io]
 postcard = { git = "https://github.com/mrchypark/pigeons", rev = "7b84abc613d4ce143452df4793981324d8dc5925" }
 netwatch = { git = "https://github.com/mrchypark/pigeons", rev = "7b84abc613d4ce143452df4793981324d8dc5925" }
