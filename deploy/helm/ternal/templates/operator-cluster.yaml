@@ -67,7 +67,7 @@ spec:
                     app.kubernetes.io/instance: {{ .Release.Name }}
         {{- else if .Values.affinity }}
         affinity:
-          {{- toYaml . | nindent 10 }}
+          {{- toYaml .Values.affinity | nindent 10 }}
         {{- end }}
         {{- if $ca }}
         volumes:

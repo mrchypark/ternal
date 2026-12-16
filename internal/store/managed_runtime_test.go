@@ -79,6 +79,55 @@ func TestGuardServiceRejectsDirectMode(t *testing.T) {
 	}
 }
 
+func TestManagedAzureStorageBinding(t *testing.T) {
+	const endpoint = "https://fixture.blob.core.usgovcloudapi.net"
+	const connection = "AccountName=fixture;AccountKey=YQ==;"
+	for _, key := range []string{"TENANT_ID", "CLIENT_ID", "CLIENT_SECRET", "STORAGE_ACCOUNT_KEY", "CONNECTION_STRING", "USER_ASSIGNED_ID", "EMULATOR"} {
+		t.Setenv("TERNAL_OBJECT_STORE_AZURE_"+key, "")
+	}
+	t.Setenv("TERNAL_GUARD_SERVICE", "ternal")
+	t.Setenv("TERNAL_OBJECT_STORE_AZURE_STORAGE_ACCOUNT", "fixture")
+	t.Setenv("TERNAL_OBJECT_STORE_PROVIDER", "azure")
+	t.Setenv("TERNAL_OBJECT_STORE_BUCKET", "archive")
+	t.Setenv("TERNAL_OBJECT_STORE_PREFIX", "managed/fixture")
+	t.Setenv("TERNAL_OBJECT_STORE_REGION", "")
+	t.Setenv("TERNAL_OBJECT_STORE_ENDPOINT", "")
+	t.Setenv("TERNAL_OBJECT_STORE_INSECURE", "false")
+	for _, tc := range []struct {
+		name, url, suffix, conn string
+		wantErr                 bool
+	}{
+		{"default", "", "", "", false},
+		{"explicit suffix", endpoint, "blob.core.usgovcloudapi.net", "", false},
+		{"connection URL", endpoint, "", connection + "BlobEndpoint=" + endpoint, false},
+		{"connection suffix", endpoint, "", connection + "EndpointSuffix=core.usgovcloudapi.net", false},
+		{"wrong default", endpoint, "", "", true},
+		{"wrong connection URL", "", "", connection + "BlobEndpoint=" + endpoint, true},
+		{"ambiguous connection", endpoint, "", connection + "BlobEndpoint=" + endpoint + ";BlobEndpoint=" + endpoint, true},
+		{"invalid declaration", "http://fixture.blob.core.windows.net", "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TERNAL_OBJECT_STORE_AZURE_BLOB_ENDPOINT", tc.url)
+			p := operator.V1Alpha2RuntimeProfile{
+				ApplicationProtocol: "rhiza-managed-request-append-only/v1",
+				EmbeddedRuntime:     true,
+				GuardOnly:           &operator.V1Alpha2GuardOnlyProfile{Version: operator.GuardOnlyVersion, Service: "ternal"},
+			}
+			p.Storage.ObjStoreProvider = "azure"
+			p.Storage.ObjStoreBucket = "archive"
+			p.Storage.ObjStorePrefix = "managed/fixture"
+			p.Storage.ObjStoreDurability = "before-ack"
+			p.Storage.AdminToken = strings.Repeat("o", 32)
+			p.Storage.ObjStoreAzureStorageAccount = "fixture"
+			p.Storage.ObjStoreEndpoint = tc.suffix
+			p.Storage.ObjStoreAzureConnectionString = tc.conn
+			if err := matchManagedStorage(p); (err != nil) != tc.wantErr {
+				t.Fatalf("matchManagedStorage error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestManagedGuardStorageBinding(t *testing.T) {
 	t.Setenv("TERNAL_GUARD_SERVICE", "ternal")
 	t.Setenv("TERNAL_OBJECT_STORE_BUCKET", "archive")

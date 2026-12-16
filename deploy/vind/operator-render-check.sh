@@ -52,6 +52,13 @@ test "$(yq '.apiVersion' "$tmp/cr.yaml")" = rhiza.mrchypark.dev/v1alpha2
 test "$(yq '.spec.runtimeProfileRef.name' "$tmp/cr.yaml")" = ternal-profile
 test "$(yq '.spec.applicationProtocol' "$tmp/cr.yaml")" = rhiza-managed-request-append-only/v1
 test "$(yq '.spec.replicas' "$tmp/cr.yaml")" = 3
+affinity='.spec.workload.podTemplate.spec.affinity'
+test "$(yq "$affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0].topologyKey" "$tmp/cr.yaml")" = kubernetes.io/hostname
+custom='{"podAntiAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":[{"topologyKey":"topology.kubernetes.io/zone","labelSelector":{"matchLabels":{"app.kubernetes.io/instance":"ternal"}}}]}}'
+managed --set-json "affinity=$custom" >"$tmp/custom.yaml"
+test "$(yq -o=json -I=0 "$cr | $affinity | sort_keys(..)" "$tmp/custom.yaml")" = "$(printf '%s' "$custom" | yq -p=json -o=json -I=0 'sort_keys(..)' -)"
+managed --set-json 'affinity={}' >"$tmp/empty.yaml"
+test "$(yq "$cr | .spec.workload.podTemplate.spec | has(\"affinity\")" "$tmp/empty.yaml")" = false
 test "$(yq '.spec.automaticRecovery' "$tmp/cr.yaml")" = OFF
 test "$(yq '[.spec.workload.podTemplate.spec.containers[0].env[] | select(.name=="TERNAL_GUARD_SERVICE")] | length' "$tmp/cr.yaml")" = 0
 for recovery in A B OFF; do

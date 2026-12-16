@@ -373,11 +373,27 @@ func matchManagedStorage(p operator.V1Alpha2RuntimeProfile) error {
 	if !p.EmbeddedRuntime || p.ApplicationProtocol != "rhiza-managed-request-append-only/v1" ||
 		s.ObjStoreDurability != "before-ack" || string(s.ObjStoreProvider) != c.Provider ||
 		s.ObjStoreBucket != c.Bucket || s.ObjStorePrefix != c.Prefix ||
-		s.ObjStoreEndpoint != c.Endpoint || s.ObjStoreInsecure != c.Insecure || s.ObjStoreRegion != c.Region {
+		s.ObjStoreInsecure != c.Insecure || s.ObjStoreRegion != c.Region {
 		return fmt.Errorf("managed runtime protocol or archive differs from Ternal configuration")
 	}
-	if c.Provider == "azure" && s.ObjStoreAzureStorageAccount != c.Azure.Account {
-		return fmt.Errorf("managed Azure account differs from Ternal configuration")
+	if c.Provider == "azure" {
+		// The SDK uses a suffix unless the connection string selects the
+		// Blob service. Bind the effective URL, not the generic endpoint.
+		profile := azureStorageConfig{
+			Account:          s.ObjStoreAzureStorageAccount,
+			ConnectionString: s.ObjStoreAzureConnectionString,
+			Emulator:         c.Azure.Emulator,
+			BlobEndpoint: azureEndpointFromRhiza(rhiza.Config{
+				ObjStoreAzureStorageAccount:   s.ObjStoreAzureStorageAccount,
+				ObjStoreAzureConnectionString: s.ObjStoreAzureConnectionString,
+				ObjStoreEndpoint:              s.ObjStoreEndpoint,
+			}),
+		}
+		if _, err := profile.normalized(); err != nil || c.azureErr != nil || profile.Account != c.Azure.Account || profile.BlobEndpoint != c.Azure.BlobEndpoint {
+			return fmt.Errorf("managed Azure account or Blob endpoint differs from Ternal configuration")
+		}
+	} else if s.ObjStoreEndpoint != c.Endpoint {
+		return fmt.Errorf("managed archive endpoint differs from Ternal configuration")
 	}
 	// Offline Helm rendering cannot inspect the private profile. Bind its
 	// guard to the exact Service for which the chart restricts probe traffic.
