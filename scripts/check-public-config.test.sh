@@ -26,12 +26,8 @@ check
 engine=RHIZA
 printf '\n%s_ADMIN_TOKEN\n' "$engine" >>"$work/$guard"
 reject 'an extra operator name in the managed guard'
-sed "/${engine}_CLUSTER_UID/s/$/ ${engine}_CLUSTER_UID/" "$repo/$guard" >"$work/$guard"
-reject 'a duplicate operator name on an approved line'
-sed "s/${engine}_CLUSTER_UID/${engine}_CLUSTER_UID_EXTRA/g" "$repo/$guard" >"$work/$guard"
-reject 'an operator name with an unapproved suffix'
-sed "/${engine}_CLUSTER_NAME/d" "$repo/$guard" >"$work/$guard"
-reject 'a missing operator identity comparison'
+printf '\n%s_CLUSTER_UID\n' "$engine" >"$work/$guard"
+reject 'an operator identity literal inside the managed guard'
 cp "$repo/$guard" "$work/$guard"
 git -C "$work" add "$guard"
 check

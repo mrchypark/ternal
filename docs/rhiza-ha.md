@@ -200,6 +200,13 @@ sh deploy/security/render-managed-trustguard.sh \
   > managed.json
 ```
 
+Run the renderer from a checkout with the Go toolchain from `go.mod` and
+`jq`. Its [helper](../scripts/managed-contract-src/main.go) uses the pinned
+Rhiza SDK to decode the private profile and derive the source and recovery
+Pod contracts before producing CEL. A substituted SDK or invalid profile stops
+rendering. The SDK owns bootstrap arguments and identity injection; Ternal
+still enforces image provenance, admission and rollback-resistant authorization.
+
 Use the unqualified same-namespace Operator SA name `rhiza-operator` and
 the exact authenticated Kubernetes username creating the source CR. The
 launcher includes the [controller overlay](../deploy/security/managed-controller.jq)

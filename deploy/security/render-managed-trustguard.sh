@@ -12,8 +12,15 @@ fi
 dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 # Never publish a partial List when either validation stage fails. Keep the
 # manifest off argv; it can exceed the kernel's per-argument size limit.
-managed=$(jq -ecn --slurpfile base "$1" --slurpfile cr "$2" --slurpfile secret "$3" \
-    --arg operator "$4" --arg installer "$5" -f "$dir/managed-trustguard.jq")
+# Feed the private Secret through a pipe once. Only the public SDK contract
+# and the offline CR reach the admission expression renderer.
+contract=$(jq -ecn --slurpfile cr "$2" --slurpfile secret "$3" '
+    if ($cr|length)==1 and ($secret|length)==1 then {cr:$cr[0],secret:$secret[0]}
+    else error("one cluster and Secret required") end' | sh "$dir/../../scripts/managed-contract")
+managed=$(jq -ec --slurpfile base "$1" --arg operator "$4" --arg installer "$5" -f "$dir/managed-trustguard.jq" <<EOF
+$contract
+EOF
+)
 namespace=$(jq -er '.items[0].metadata.name | strings' <<EOF
 $managed
 EOF

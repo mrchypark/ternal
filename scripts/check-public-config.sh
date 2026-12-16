@@ -36,38 +36,13 @@ if git grep --untracked -n -E "$storage_engine_name" -- . \
 	':(exclude,glob)deploy/helm/ternal/templates/operator-*' \
 	':(exclude,glob)deploy/vind/operator-*' \
 	':(exclude,glob)internal/operatoridentity/*' \
-	':(exclude)deploy/security/managed-trustguard.jq' \
 	':(exclude)internal/store/local_config.go' \
 	':(exclude)docs/rhiza-ha.md'; then
 	echo 'storage implementation environment variables must not be public Ternal configuration' >&2
 	exit 1
 fi
 
-# The managed admission overlay compares three controller-injected names.
-# Permit exactly one literal CEL comparison per field, not settings, comments,
-# or new SDK names elsewhere in the same file or even on an approved line.
-if ! awk -v engine="$engine" '
-	BEGIN {
-		q = sprintf("%c", 39)
-		allowed["c.env[3].name == " q engine "_CLUSTER_NAME" q] = 1
-		allowed["c.env[4].name == " q engine "_CLUSTER_UID" q] = 1
-		allowed["c.env[c.env.size()-1].name == " q engine "_GENERATION_GUARD" q] = 1
-	}
-	{
-		for (expr in allowed) {
-			pos = index($0, expr)
-			if (pos) {
-				if (seen[expr]++) exit 1
-				$0 = substr($0, 1, pos-1) " " substr($0, pos+length(expr))
-			}
-		}
-		if ($0 ~ ("(^|[^A-Z0-9_])" engine "_[A-Z0-9_]+([^A-Z0-9_]|$)")) exit 1
-	}
-	END { for (expr in allowed) if (!seen[expr]) exit 1 }
-' deploy/security/managed-trustguard.jq; then
-	echo 'managed admission must check only the exact operator-owned identity fields' >&2
-	exit 1
-fi
+# Managed admission consumes SDK output. No literal operator settings are exempt.
 
 # One exact declaration records upstream names solely to reject them in Local
 # mode. Inspect the rest of that file normally; positive reads are not exempt.

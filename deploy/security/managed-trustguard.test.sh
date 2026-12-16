@@ -19,8 +19,12 @@ helm template ternal "$root/deploy/helm/ternal" --namespace fixture --show-only 
 yq -o=json . "$tmp/helm" >"$tmp/cr"
 jq -n --arg image "$img" '{kind:"Secret",immutable:true,metadata:{name:"ternal-profile",namespace:"fixture"},data:{"runtime.json":({
   EmbeddedRuntime:true, InitImage:"ghcr.io/mrchypark/rhiza-operator@sha256:5b71e9e9fd00ef0613fa601436403c3ebfc5ee65267bdda3b40b4892f3909be8",
-  ProfileSecretName:"ternal-profile", GuardOnly:{Version:"before-ack-guard-v1",Service:"ternal",WriterImage:$image},
-  Storage:{admin_token:"test-non-disclosure",objstore_durability:"before-ack"}}|tojson|@base64)}}' >"$tmp/profile"
+  ApplicationProtocol:"rhiza-managed-request-append-only/v1",EvidenceFormat:"rhiza-managed-request-append-only/v1",
+  PeerPort:9090,ProfileSecretName:"ternal-profile", GuardOnly:{Version:"before-ack-guard-v1",Service:"ternal",WriterImage:$image,
+    Policy:{failureGraceSeconds:60,cooldownSeconds:600,maxRecoveriesPerDay:1}},
+  Storage:{enable_reconfiguration:true,admin_token:"test-non-disclosure-long-credential-fixture-only",
+    objstore_provider:"s3",objstore_endpoint:"store.invalid:9000",objstore_bucket:"archive",
+    objstore_prefix:"managed/fixture",objstore_durability:"before-ack"}}|tojson|@base64)}}' >"$tmp/profile"
 render() {
     sh "$d/render-managed-trustguard.sh" "$tmp/base" "$tmp/cr" "$1" "${2-rhiza-operator}" kubernetes-admin
 }
@@ -28,7 +32,7 @@ render "$tmp/profile" >"$tmp/out"
 jq -e '([.items[] | select(.kind=="ValidatingAdmissionPolicy" and (.metadata.name | startswith("ternal-trustguard-api-"))) |
     .spec.validations | map(.expression) | join(" ") |
     select(contains("rhiza-prepare-identity") and contains("rhiza-await-bootstrap-plan") and
-      ([scan("string[(]variables[.]clusterUID[)]")]|length)==2 and
+      ([scan("string[(]variables[.]clusterUID[)]")]|length)==3 and
       contains("request.userInfo.username") and contains("--verify-guard-pin-access") and
       contains("variables.localInitContainers.size() == 2") and contains("rhiza-managed-host"))] | length)==2
     and (tostring|contains("test-non-disclosure")|not)
@@ -40,9 +44,14 @@ if render "$tmp/profile" wrong-operator >"$tmp/partial" 2>/dev/null || test -s "
     echo "operator overlay failure did not fail closed" >&2
     exit 1
 fi
-for change in '.immutable=false' '.metadata.name="alternate"' '.data["runtime.json"] |= (@base64d|fromjson|.InitImage="untrusted"|tojson|@base64)' '.data["runtime.json"] |= (@base64d|fromjson|.GuardOnly.WriterImage="untrusted"|tojson|@base64)'; do
+for change in '.immutable=false' '.metadata.name="alternate"' '.data["runtime.json"] |= (@base64d|fromjson|.InitImage="untrusted"|tojson|@base64)' '.data["runtime.json"] |= (@base64d|fromjson|.GuardOnly.WriterImage="untrusted"|tojson|@base64)' \
+    '.data["runtime.json"] |= (@base64d|fromjson|.PeerPort=3000|tojson|@base64)' \
+    '.data["runtime.json"] |= (@base64d|fromjson|.Storage.objstore_durability="async"|tojson|@base64)' \
+    '.data["runtime.json"] |= (@base64d|fromjson|del(.Storage.objstore_durability)|tojson|@base64)' \
+    '.data["runtime.json"] |= (@base64d|fromjson|.GuardOnly.SQLSecret=null|tojson|@base64)' \
+    '.data["runtime.json"] |= (@base64d|fromjson|.Unsupported=true|tojson|@base64)'; do
     jq "$change" "$tmp/profile" >"$tmp/bad"
-    if render "$tmp/bad" >"$tmp/partial" 2>/dev/null || test -s "$tmp/partial"; then
+    if render "$tmp/bad" >"$tmp/partial" 2>"$tmp/error" || test -s "$tmp/partial" || grep -q test-non-disclosure "$tmp/error"; then
         echo "accepted invalid managed profile: $change" >&2
         exit 1
     fi
