@@ -115,6 +115,7 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
           }
+          exit 0
 
       - name: Upload verified Windows CLI archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
