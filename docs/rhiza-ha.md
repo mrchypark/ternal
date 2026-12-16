@@ -2,7 +2,7 @@
 
 ## Supported runtime
 
-Ternal uses Rhiza v0.40.0 and Go 1.27.5. The application opens Rhiza in
+Ternal uses Rhiza v0.41.0 and Go 1.27.5. The application opens Rhiza in
 process via `managedruntime.OpenAppFromEnvironment`. The chart selects
 direct startup for one voter, or `data.mode=ha` for three voters. In HA,
 `operator.enabled=true` selects the official managed Deployment and
@@ -19,13 +19,14 @@ instead. A new Pod alone is not a voter.
 Ternal does not provide an in-place upgrade, mixed-version quorum, automatic
 archive adoption, or downgrade path. Preserve the existing DataDir, archive,
 and identity; use a new greenfield namespace for a new installation.
-The [v0.40.0 storage format](https://github.com/mrchypark/rhiza/releases/tag/v0.40.0)
+The [v0.41.0 release](https://github.com/mrchypark/rhiza/releases/tag/v0.41.0)
 requires a fresh Local directory or new cluster and unused archive prefix.
 No rolling upgrade or physical restore of previous-release data is supported.
-Rhiza v0.40.0 rejects v0.39.2 WAL framing and does not reuse earlier
-materializations, checkpoints, archives, or Local backup archives. Mixed
-v0.39.2/v0.40.0 peers are unsupported. Ternal therefore supports only fresh
-v0.40.0 state; use the previous release for any logical export.
+Ternal qualifies only fresh v0.41.0 state and does not reuse v0.40.0 or earlier
+WALs, materializations, checkpoints, archives, or Local backup archives. Mixed
+v0.40.0/v0.41.0 peers are unsupported; use the previous release for any
+logical export. Rhiza v0.41.0's optional archive compression and inline archive
+tails remain disabled for Ternal; older readers cannot open those formats.
 
 Direct Rhiza SQL uses policy 7. Managed SQL uses policy 9 and the
 `rhiza-managed-request-append-only/v1` protocol. Never point the managed
@@ -36,7 +37,7 @@ verified old runtime, then import it into a fresh cluster if migration is
 required.
 
 SQL policy 7 is not a native catalog version. Ternal's ordinary SQL-only SDK
-path also opens the LatticeDB backing catalog. Rhiza v0.40.0 uses LatticeDB Go
+path also opens the LatticeDB backing catalog. Rhiza v0.41.0 uses LatticeDB Go
 v0.17.0. Its new native catalogs are rejected by the upstream v0.16.1 runtime.
 This does not establish SQL-row corruption or the exact rewrite point
 of an existing Ternal DataDir. Qualification must use a fresh DataDir and new
@@ -59,7 +60,7 @@ The [base trustguard](../deploy/security/render_trustguard.py) still requires
 zero init containers on non-Local API workloads. **Do not apply that base
 alone to a managed host.** For a fresh, dedicated namespace, the opt-in
 [managed overlay](../deploy/security/render-managed-trustguard.sh) accepts
-the v0.40.0 Operator's ordered `rhiza-prepare-identity` and
+the v0.41.0 Operator's ordered `rhiza-prepare-identity` and
 `rhiza-await-bootstrap-plan` pair on `rhiza-managed-host`. It pins their
 image, invocation, identity inputs and mounts, including the replacement
 writer's extra pin verification argument. It also validates the application
@@ -91,7 +92,7 @@ host account for another application.
 
 ### Authority boundary before enabling managed admission
 
-The [official host template](https://github.com/mrchypark/rhiza/blob/v0.40.0/pkg/operator/bootstrap_members_v1alpha2.go)
+The [official host template](https://github.com/mrchypark/rhiza/blob/v0.41.0/pkg/operator/bootstrap_members_v1alpha2.go)
 sets `automountServiceAccountToken: true` for the **Pod**, not only for
 `ternal-api`. The two initializers run under that same principal. Adding
 the Role above grants both initializers the same anchor write authority as
@@ -99,7 +100,7 @@ the application. Kubernetes RBAC cannot distinguish the containers using
 that credential. Pinning initializer names or allowing any Pod with a
 `RhizaCluster` owner reference is insufficient.
 
-The official [operator role](https://github.com/mrchypark/rhiza/blob/v0.40.0/deploy/helm/rhiza-operator/templates/rbac.yaml)
+The official [operator role](https://github.com/mrchypark/rhiza/blob/v0.41.0/deploy/helm/rhiza-operator/templates/rbac.yaml)
 can both mutate Deployments and create/delete Secrets. Use a dedicated
 operator account and namespace. Restrict access to that account, including
 impersonation, token issuance, exec and arbitrary workload creation; protect
@@ -153,13 +154,13 @@ private profile. Set `affinity: {}` only in an isolated single-node lab:
 three co-located voters do not exercise physical host loss.
 
 Create an immutable Secret named `ternal-profile` with a single
-`runtime.json` key following the [guarded embedded contract](https://github.com/mrchypark/rhiza/blob/v0.40.0/docs/guarded-before-ack-recovery.md).
+`runtime.json` key following the [guarded embedded contract](https://github.com/mrchypark/rhiza/blob/v0.41.0/docs/guarded-before-ack-recovery.md).
 Use these non-secret fields plus the matching private storage parameters:
 
 ```json
 {
   "EmbeddedRuntime": true,
-  "InitImage": "ghcr.io/mrchypark/rhiza-operator@sha256:99059fcc9975eeab09e4ff2daa7e7328abd9af3ebc78633cc9b2244cfe9963ce",
+  "InitImage": "ghcr.io/mrchypark/rhiza-operator@sha256:f2ca00e67dd59f7f91598a856c6c820291d6f1dd2b754b394cedeca6da99eb2e",
   "ProfileSecretName": "ternal-profile", "PeerPort": 9090,
   "ApplicationProtocol": "rhiza-managed-request-append-only/v1",
   "EvidenceFormat": "rhiza-managed-request-append-only/v1",
@@ -229,7 +230,7 @@ replace this protected state. For disposable lab cleanup, first isolate the
 namespace and stop its writers; remove only the test-specific protections
 before deleting the protected resources. Remove all private input files.
 
-Apply the [additional GuardOnly RBAC](https://github.com/mrchypark/rhiza/blob/v0.40.0/deploy/operator/guard-only-rbac.yaml)
+Apply the [additional GuardOnly RBAC](https://github.com/mrchypark/rhiza/blob/v0.41.0/deploy/operator/guard-only-rbac.yaml)
 only after review. Bind the actual dedicated namespace and Service, omit
 reference SQL credential access and review controller TokenRequest privileges.
 Keep the official controller label `app.kubernetes.io/name=rhiza-operator`.
@@ -264,16 +265,21 @@ recovery even with a healthy writer quorum.
 
 ## Managed HA installation after guard qualification
 
-For a new, isolated namespace, install the [official v0.40.0 Operator
-chart](https://github.com/mrchypark/rhiza/tree/v0.40.0/deploy/helm/rhiza-operator)
+For a new, isolated namespace, install the [official v0.41.0 Operator
+chart](https://github.com/mrchypark/rhiza/tree/v0.41.0/deploy/helm/rhiza-operator)
 once, including the v1alpha2 CRDs, namespaced RBAC and controller. Do not
 install the historical Ternal controller, or manage the same resources through
-both Helm and Kustomize. Use the matching v0.40.0 Operator and init images
-pinned to the index digest shown above. Review the v0.40.0 CRDs separately:
+both Helm and Kustomize. Use the matching v0.41.0 Operator and init images
+pinned to the index digest shown above. The official chart renders
+`repository:tag` and has no `image.digest` input; set the quoted `image.tag`
+value to
+`"v0.41.0@sha256:f2ca00e67dd59f7f91598a856c6c820291d6f1dd2b754b394cedeca6da99eb2e"`
+so the rendered image matches this admission overlay. Review the v0.41.0
+CRDs separately:
 Helm does not upgrade existing CRDs. Do not mutate shared schemas for tests.
 
 1. Prepare a private runtime profile Secret in that namespace following the
-   [Operator guide](https://github.com/mrchypark/rhiza/blob/v0.40.0/docs/operator-guide-ko.md).
+   [Operator guide](https://github.com/mrchypark/rhiza/blob/v0.41.0/docs/operator-guide-ko.md).
    Its `runtime.json` must set `EmbeddedRuntime: true`, the matching protocol
    and evidence format, an isolated archive with before-ack durability, and
    the correct profile Secret name. Keep credentials out of chart values.
@@ -291,7 +297,7 @@ Helm does not upgrade existing CRDs. Do not mutate shared schemas for tests.
    write and read through the Service. A rendered CR, a ready controller
    or successful profile creation is not evidence of application readiness.
 
-Outside GuardOnly the official [embedded runtime](https://github.com/mrchypark/rhiza/blob/v0.40.0/docs/embedded-operator.md)
+Outside GuardOnly the official [embedded runtime](https://github.com/mrchypark/rhiza/blob/v0.41.0/docs/embedded-operator.md)
 owns bootstrap, membership and learner repair. A managed Pod loss with quorum
 should be validated by checking the replacement's new identity, completed
 catch-up and promotion, then reading prior writes and committing new ones.

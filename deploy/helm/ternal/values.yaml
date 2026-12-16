@@ -68,7 +68,7 @@ data:
   ha:
     peerPort: 9090
 
-# Install the official Rhiza v0.40.0 chart separately in this namespace first.
+# Install the official Rhiza v0.41.0 chart separately in this namespace first.
 # This switch creates a new embedded RhizaCluster, never a second controller.
 operator:
   enabled: false

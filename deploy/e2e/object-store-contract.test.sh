@@ -13,14 +13,14 @@ case $(basename "$0") in
       version:-m)
         printf '%s: go1.27.5\n' "$3"
         case $(basename "$3") in
-          restore.test) printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.40.0\th1:BiEU4t5drQigKNXfRYHYUdc/josfC8PEeRN10N4SkZg=\n' ;;
+          restore.test) printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.41.0\th1:U5t/+lEIm2FHpBIwbPJLnTLvRTjEGvNTGW2h3rRnplw=\n' ;;
           *) exit 64 ;;
         esac
         ;;
       env:GOMODCACHE|env:GOCACHE) printf '%s\n' "$CONTRACT_MOCK_DIR/cache" ;;
       mod:download)
-        [ "${3-}" = -json ] && [ "${4-}" = github.com/mrchypark/rhiza@v0.40.0 ] || exit 64
-        printf '%s\n' '{"Path":"github.com/mrchypark/rhiza","Version":"v0.40.0","Sum":"h1:BiEU4t5drQigKNXfRYHYUdc/josfC8PEeRN10N4SkZg=","GoModSum":"h1:DTIsbe/iLV2WLYQ7JNGDVu5qdtoK47/BjCmsrkBTW10="}'
+        [ "${3-}" = -json ] && [ "${4-}" = github.com/mrchypark/rhiza@v0.41.0 ] || exit 64
+        printf '%s\n' '{"Path":"github.com/mrchypark/rhiza","Version":"v0.41.0","Sum":"h1:U5t/+lEIm2FHpBIwbPJLnTLvRTjEGvNTGW2h3rRnplw=","GoModSum":"h1:f+pWSGbqIQE9eOb0xWhGmbQNvWfhrdeHtQVzMqauWDY="}'
         exit 0
         ;;
       test:*)
@@ -57,7 +57,7 @@ case $(basename "$0") in
     ;;
   restore.test)
     case "$(basename "$0"):$TERNAL_RESTORE_PHASE:$TERNAL_RESTORE_EXPECTED_VERSION" in
-      restore.test:seed:v0.40.0|restore.test:verify:v0.40.0) ;;
+      restore.test:seed:v0.41.0|restore.test:verify:v0.41.0) ;;
       *) exit 64 ;;
     esac
     cold=false
@@ -280,7 +280,7 @@ write_valid_log() {
     "    rhiza_upgrade_test.go:99: Ternal fixture $2 passed: dependency=$3 Go=go1.27.5 cold=$4" \
     '--- PASS: TestRhizaRestoreFixture (0.01s)' PASS > "$1"
 }
-for spec in seed:v0.40.0:false verify:v0.40.0:false verify:v0.40.0:true; do
+for spec in seed:v0.41.0:false verify:v0.41.0:false verify:v0.41.0:true; do
   phase=${spec%%:*}
   rest=${spec#*:}
   version=${rest%%:*}
@@ -291,15 +291,15 @@ done
 printf '' > "$tmp/empty.log"
 printf '%s\n' 'testing: warning: no tests to run' PASS > "$tmp/no-test.log"
 printf '%s\n' '=== RUN   TestRhizaRestoreFixture' '--- SKIP: TestRhizaRestoreFixture (0.00s)' PASS > "$tmp/skip.log"
-write_valid_log "$tmp/wrong-phase.log" verify v0.40.0 false
+write_valid_log "$tmp/wrong-phase.log" verify v0.41.0 false
 write_valid_log "$tmp/wrong-version.log" seed v0.29.0 false
-write_valid_log "$tmp/wrong-cold.log" seed v0.40.0 true
-printf '%s\n' '    rhiza_upgrade_test.go:99: Ternal fixture seed passed: dependency=v0.40.0 Go=go1.27.5 cold=false' '--- PASS: TestOtherFixture (0.01s)' PASS > "$tmp/wrong-name.log"
+write_valid_log "$tmp/wrong-cold.log" seed v0.41.0 true
+printf '%s\n' '    rhiza_upgrade_test.go:99: Ternal fixture seed passed: dependency=v0.41.0 Go=go1.27.5 cold=false' '--- PASS: TestOtherFixture (0.01s)' PASS > "$tmp/wrong-name.log"
 for invalid in empty no-test skip wrong-phase wrong-version wrong-cold wrong-name; do
-  if sh "$runner" --check-fixture "$tmp/$invalid.log" seed v0.40.0 false; then printf 'invalid fixture accepted: %s\n' "$invalid" >&2; exit 1; fi
+  if sh "$runner" --check-fixture "$tmp/$invalid.log" seed v0.41.0 false; then printf 'invalid fixture accepted: %s\n' "$invalid" >&2; exit 1; fi
 done
 write_valid_log "$tmp/stale-version.log" verify v0.37.0 false
-if sh "$runner" --check-fixture "$tmp/stale-version.log" verify v0.40.0 false; then printf '%s\n' 'stale dependency version accepted' >&2; exit 1; fi
+if sh "$runner" --check-fixture "$tmp/stale-version.log" verify v0.41.0 false; then printf '%s\n' 'stale dependency version accepted' >&2; exit 1; fi
 printf '%s\n' 'restore fixture pass/skip/sentinel gates PASS'
 
 mkdir "$tmp/bin"
@@ -367,7 +367,7 @@ for specification in s3:healthy:0 gcs:healthy:0 azure:healthy:0 s3:emulator-exit
   fi
   if grep -Fx 'network rm bridge' "$directory/calls" >/dev/null; then exit 1; fi
   if [ "$scenario" = healthy ]; then
-    for marker in 'suite=normal' 'suite=race' 'restore=v0.40.0 mode=warm' 'restore=v0.40.0 mode=cold'; do
+    for marker in 'suite=normal' 'suite=race' 'restore=v0.41.0 mode=warm' 'restore=v0.41.0 mode=cold'; do
       grep -Fx "provider=$provider $marker PASS" "$directory/output.log" >/dev/null
     done
     case "$provider" in s3) port=4566 ;; gcs) port=4588 ;; azure) port=4577 ;; esac
