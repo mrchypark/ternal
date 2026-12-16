@@ -651,7 +651,11 @@ func TestPrepareMembersRejectsUnsafeCredentials(t *testing.T) {
 
 func builtTernalctl(t *testing.T) string {
 	t.Helper()
-	binary := filepath.Join(t.TempDir(), "ternalctl")
+	name := "ternalctl"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	binary := filepath.Join(t.TempDir(), name)
 	cmd := exec.Command("go", "build", "-trimpath", "-o", binary, ".")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build ternalctl: %v\n%s", err, output)
