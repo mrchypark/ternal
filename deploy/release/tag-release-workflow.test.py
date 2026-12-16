@@ -45,12 +45,115 @@ if "staged/native" in workflow:
     raise SystemExit("tag release must not stage archives rebuilt from the tag")
 
 ci = pathlib.Path(".github/workflows/ci.yaml").read_text()
-local_job = re.search(r"(?ms)^  local-admission:\n(.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)", ci)
-if local_job is None:
-    raise SystemExit("CI must run Local admission as a separate mandatory job")
-local_source = local_job.group(1)
-if re.search(r"(?m)^    (?:needs|if|continue-on-error):", local_source) or "secrets." in local_source:
-    raise SystemExit("CI Local admission must run independently without optional gates or secrets")
+
+
+def ci_job(name):
+    match = re.search(
+        rf"(?ms)^  {re.escape(name)}:\n(.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)",
+        ci,
+    )
+    if match is None:
+        raise SystemExit(f"CI job is missing: {name}")
+    return match.group(1)
+
+
+if "continue-on-error:" in ci:
+    raise SystemExit("CI gates must not be optional")
+uses = re.findall(r"^\s*-?\s*uses:\s*([^\s]+)", ci, re.MULTILINE)
+if not uses or any(re.fullmatch(r"[^@]+@[0-9a-f]{40}", action) is None for action in uses):
+    raise SystemExit("every CI action must use a full commit pin")
+
+ci_jobs = (
+    "guard",
+    "build-contracts",
+    "go-test",
+    "go-build",
+    "scratch-init",
+    "object-store-contract",
+    "local-admission",
+    "test",
+)
+job_sources = {name: ci_job(name) for name in ci_jobs}
+for name in ci_jobs[:-1]:
+    if name != "guard" and not re.search(r"(?m)^    needs: guard$", job_sources[name]):
+        raise SystemExit(f"CI job {name} must fan out only after the fast guard passes")
+    if re.search(r"(?m)^    (?:if|continue-on-error):", job_sources[name]):
+        raise SystemExit(f"CI job {name} must be mandatory and dependency-driven")
+
+guard = job_sources["guard"]
+if re.search(r"(?m)^    needs:", guard) or "uses: actions/setup-go@" in guard:
+    raise SystemExit("CI guard must stay the fast Go-free root of the dependency graph")
+for required in (
+    "./scripts/check-public-config.sh",
+    "sh scripts/check-public-config.test.sh",
+    "./frontend/build.sh",
+    "git diff --exit-code -- internal/web/static",
+    "python3 deploy/release/release-candidate-workflow.test.py",
+    "python3 deploy/release/tag-release-workflow.test.py",
+    "sh deploy/release/verify-candidate-capsule.test.sh",
+):
+    if required not in guard:
+        raise SystemExit(f"CI guard lost a fast mandatory gate: {required}")
+
+go_test = job_sources["go-test"]
+for required in (
+    "go vet ./...",
+    'test -z "$(gofmt -l cmd internal)"',
+    "\"$(go env GOPATH)/bin/actionlint\" -shellcheck '' -pyflakes ''",
+    "python3 deploy/security/render_trustguard_test.py",
+    "sh deploy/security/managed-trustguard.test.sh",
+    "sh deploy/security/managed-controller.test.sh",
+    "go test -race -count=1 -timeout=10m ./...",
+):
+    if required not in go_test:
+        raise SystemExit(f"CI Go test/lint job lost a mandatory gate: {required}")
+for required in (
+    "https://get.helm.sh/helm-v4.2.3-linux-amd64.tar.gz",
+    "e9b88b4ee95b18c706839c28d3a0220e5bc470e9cd9262410c90793c45ff8b7c",
+    "https://github.com/mikefarah/yq/releases/download/v4.53.3/yq_linux_amd64",
+    "fa52a4e758c63d38299163fbdd1edfb4c4963247918bf9c1c5d31d84789eded4",
+):
+    if required not in go_test:
+        raise SystemExit(f"CI Go test/lint pinned tool is missing: {required}")
+if "go build " in go_test or "docker build" in go_test:
+    raise SystemExit("CI race tests must run independently of builds and Docker probes")
+
+contracts = job_sources["build-contracts"]
+for required in (
+    "go build -trimpath -o dist/bin/ternal-api ./cmd/ternal-api",
+    "go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl",
+    "go build -trimpath -o dist/bin/ternal-agent ./cmd/ternal-agent",
+    "sh deploy/agent/build-pigeons-native.test.sh",
+    "sh deploy/agent/package-linux-amd64.test.sh",
+    "sh deploy/cli/package-linux-amd64.test.sh",
+    "sh deploy/e2e/kiri-oidc-e2e-20261204/client-flow.test.sh",
+    "sh deploy/e2e/object-store-contract.test.sh",
+    "sh deploy/backup/local-backup.test.sh",
+    "sh deploy/backup/local-backup-restore.test.sh",
+    "sh deploy/k8s-secret-helpers.test.sh",
+    "sh deploy/e2e/local-go-smoke.sh",
+    "sh deploy/pigeons-smoke/transport-matrix.test.sh",
+    "sh deploy/release/qualify-native-archives.test.sh",
+    "sh deploy/vind/helm-render-check.sh",
+):
+    if required not in contracts:
+        raise SystemExit(f"CI build/contract job lost a mandatory gate: {required}")
+if contracts.index("go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl") > contracts.index("sh deploy/cli/package-linux-amd64.test.sh"):
+    raise SystemExit("CI packaging contract must build its real CLI input before testing it")
+
+build = job_sources["go-build"]
+if "fail-fast: true" not in build or "target: [linux-amd64, linux-arm64]" not in build:
+    raise SystemExit("CI Go cross-build matrix must run both Linux targets in parallel with fail-fast")
+for required in (
+    'CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "dist/bin/ternal-api-linux-$arch" ./cmd/ternal-api',
+    'CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "dist/bin/ternal-anchor-linux-$arch" ./cmd/ternal-anchor',
+):
+    if required not in build:
+        raise SystemExit(f"CI Go build matrix lost a mandatory build: {required}")
+
+local_source = job_sources["local-admission"]
+if re.search(r"(?m)^    (?:if|continue-on-error):", local_source) or "secrets." in local_source:
+    raise SystemExit("CI Local admission must run without optional gates or secrets")
 for required in (
     "runs-on: ubuntu-24.04",
     "timeout-minutes: 20",
@@ -66,24 +169,7 @@ for required in (
 ):
     if required not in local_source:
         raise SystemExit(f"independent CI Local admission prerequisite is missing: {required}")
-test_job = re.search(r"(?ms)^  test:\n(.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)", ci)
-if test_job is None or "sh deploy/security/local-admission-check.sh" in test_job.group(1):
-    raise SystemExit("CI must preserve the separate test job without serial Local admission")
-test_source = test_job.group(1)
-if re.search(r"(?m)^    (?:needs|if|continue-on-error):", test_source):
-    raise SystemExit("CI test and Local admission jobs must both remain independent and mandatory")
-for required in (
-    "./scripts/check-public-config.sh",
-    "sh scripts/check-public-config.test.sh",
-    "go vet ./...",
-    "./frontend/build.sh",
-    "go test -race -count=1 -timeout=10m ./...",
-    "sh deploy/release/qualify-native-archives.test.sh",
-    "sh deploy/vind/helm-render-check.sh",
-    'docker build --tag "$image" --label "ternal.probe.owner=$owner" .',
-):
-    if required not in test_source:
-        raise SystemExit(f"separate CI test job lost a mandatory gate: {required}")
+
 for name, source in (("CI", local_source), ("tag release", workflow)):
     for required in (
         "https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kind-linux-amd64",
@@ -116,19 +202,79 @@ for name, source in (("CI", local_source), ("tag release", workflow)):
         if required not in uploads[0]:
             raise SystemExit(f"{name} sanitized Local diagnostic upload contract is missing: {required}")
 
+aggregate = job_sources["test"]
+if "sh deploy/security/local-admission-check.sh" in aggregate:
+    raise SystemExit("CI test aggregator must not serialize Local admission")
+if "if: ${{ always() }}" not in aggregate:
+    raise SystemExit("CI test aggregator must run even when a dependency failed")
+required_needs = set(ci_jobs[:-1])
+needed = set(re.findall(r"(?m)^      - ([a-zA-Z0-9_-]+)$", aggregate))
+if needed != required_needs:
+    raise SystemExit(f"CI test aggregator dependency mismatch: {sorted(needed)}")
+if (
+    "toJSON(needs)" not in aggregate
+    or 'all(.[]; .result == "success")' not in aggregate
+    or f"length == {len(required_needs)}" not in aggregate
+):
+    raise SystemExit("CI test aggregator must require success from every dependency")
+
+scratch = job_sources["scratch-init"]
+if "uses: actions/setup-go@" in scratch:
+    raise SystemExit("CI scratch image job must not restore the host Go cache")
+if "docker/build-push-action" in scratch or "cache-to: type=gha" in scratch:
+    raise SystemExit("CI scratch must use the production Dockerfile directly without cache-upload overhead")
 for required in (
     'docker build --tag "$image" --label "ternal.probe.owner=$owner" .',
     "for command in local-preflight local-restore; do",
     'timeout --kill-after=5s 60s docker run --name "$name"',
     '--label "ternal.probe.owner=$owner" --rm --network none --read-only --cap-drop=ALL',
-    "test \"$status\" -eq 1",
+    'test "$status" -eq 1',
     "ternal-api: local-preflight requires TERNAL_DATA_LOCAL=1",
 ):
-    if required not in ci:
+    if required not in scratch:
         raise SystemExit(f"CI scratch command probe is missing: {required}")
-probe = next(part for part in re.split(r"(?m)^      - name: ", ci) if 'docker build --tag "$image" --label' in part)
-if re.search(r"(?m)^\s*(?:if|continue-on-error):", probe):
+absence = next(part for part in re.split(r"(?m)^      - name: ", scratch) if "Verify scratch probe image is absent" in part)
+if 'test -z "$ids"' not in absence:
+    raise SystemExit("CI scratch probe must reject a pre-existing image before building")
+build_step = next(part for part in re.split(r"(?m)^      - name: ", scratch) if "Build scratch probe image" in part)
+if "        if:" in build_step or "continue-on-error:" in build_step:
+    raise SystemExit("CI scratch image build must not be optional")
+probe = next(part for part in re.split(r"(?m)^      - name: ", scratch) if "Verify scratch init command dispatch" in part)
+if re.search(r"(?m)^        (?:if|continue-on-error):", probe):
     raise SystemExit("CI scratch command probe must not be optional")
+if 'test -n "$ids"' not in probe or 'test "$label" = "$owner"' not in probe:
+    raise SystemExit("CI scratch probe must verify the built image and its owner label")
+if not (
+    scratch.index("Verify scratch probe image is absent")
+    < scratch.index("Build scratch probe image")
+    < scratch.index("Verify scratch init command dispatch")
+):
+    raise SystemExit("CI scratch image absence, build, and probe order changed")
+cleanup = next(part for part in re.split(r"(?m)^      - name: ", scratch) if "Verify scratch probe cleanup" in part)
+if "        if: ${{ always() }}" not in cleanup:
+    raise SystemExit("CI scratch cleanup must run even after a failed or cancelled build")
+for required in (
+    'dc ps -aq --filter "name=^/$name$"',
+    'dc inspect --format',
+    'dc rm --force "$name"',
+    'dc image rm "$image"',
+    '[ -z "$ids" ]',
+    'test "$failed" -eq 0',
+):
+    if required not in cleanup:
+        raise SystemExit(f"CI scratch cleanup contract is missing: {required}")
+
+provider = job_sources["object-store-contract"]
+if "fail-fast: true" not in provider or "max-parallel" in provider or "provider: [s3, gcs, azure]" not in provider:
+    raise SystemExit("CI provider contracts must run in parallel with matrix fail-fast")
+for required in (
+    "name: Verify provider resources were removed",
+    "if: ${{ always() }}",
+    "name: Preserve sanitized provider diagnostics",
+    "if: ${{ always() && steps.provider_contract.outputs.diagnostics_path != '' }}",
+):
+    if required not in provider:
+        raise SystemExit(f"CI provider cleanup or diagnostics lost: {required}")
 
 for required in (
     "IMAGE_NAME: ghcr.io/mrchypark/ternal",

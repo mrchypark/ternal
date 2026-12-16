@@ -14,9 +14,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  guard:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+
+      - name: Run fast source and workflow guards
+        run: |
+          ./scripts/check-public-config.sh
+          sh scripts/check-public-config.test.sh
+          ./frontend/build.sh
+          git diff --exit-code -- internal/web/static
+          python3 deploy/release/release-candidate-workflow.test.py
+          python3 deploy/release/tag-release-workflow.test.py
+          sh deploy/release/verify-candidate-capsule.test.sh
+
+  build-contracts:
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - name: Check out source
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
@@ -29,9 +49,8 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Install pinned verification tools
+      - name: Install pinned packaging tools
         run: |
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           install -d "$RUNNER_TEMP/ternal-tools"
           curl --fail --location --silent --show-error \
             --output "$RUNNER_TEMP/ternal-tools/helm.tar.gz" \
@@ -43,46 +62,15 @@ jobs:
             --output "$RUNNER_TEMP/ternal-tools/yq" \
             https://github.com/mikefarah/yq/releases/download/v4.53.3/yq_linux_amd64
           echo "fa52a4e758c63d38299163fbdd1edfb4c4963247918bf9c1c5d31d84789eded4  $RUNNER_TEMP/ternal-tools/yq" | sha256sum --check --strict
-          curl --fail --location --silent --show-error \
-            --output "$RUNNER_TEMP/ternal-tools/kind" \
-            https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kind-linux-amd64
-          echo "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa  $RUNNER_TEMP/ternal-tools/kind" | sha256sum --check --strict
-          curl --fail --location --silent --show-error \
-            --output "$RUNNER_TEMP/ternal-tools/kubectl" \
-            https://dl.k8s.io/release/v1.34.0/bin/linux/amd64/kubectl
-          echo "cfda68cba5848bc3b6c6135ae2f20ba2c78de20059f68789c090166d6abc3e2c  $RUNNER_TEMP/ternal-tools/kubectl" | sha256sum --check --strict
-          chmod 0755 "$RUNNER_TEMP/ternal-tools/helm" "$RUNNER_TEMP/ternal-tools/yq" "$RUNNER_TEMP/ternal-tools/kind" "$RUNNER_TEMP/ternal-tools/kubectl"
+          chmod 0755 "$RUNNER_TEMP/ternal-tools/helm" "$RUNNER_TEMP/ternal-tools/yq"
           echo "$RUNNER_TEMP/ternal-tools" >> "$GITHUB_PATH"
 
-      - name: Check source and workflows
+      - name: Build host binaries
         run: |
-          ./scripts/check-public-config.sh
-          sh scripts/check-public-config.test.sh
-          PYTHONDONTWRITEBYTECODE=1 python3 deploy/security/render_trustguard_test.py
-          sh deploy/security/managed-trustguard.test.sh
-          sh deploy/security/managed-controller.test.sh
-          test -z "$(gofmt -l cmd internal)"
-          go vet ./...
-          "$(go env GOPATH)/bin/actionlint" -shellcheck '' -pyflakes ''
-
-      - name: Rebuild pinned frontend assets
-        run: |
-          ./frontend/build.sh
-          git diff --exit-code -- internal/web/static
-
-      - name: Test and build Go binaries
-        run: |
-          go test -race -count=1 -timeout=10m ./...
           mkdir -p dist/bin
           go build -trimpath -o dist/bin/ternal-api ./cmd/ternal-api
           go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl
           go build -trimpath -o dist/bin/ternal-agent ./cmd/ternal-agent
-          for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "dist/bin/ternal-api-linux-$arch" ./cmd/ternal-api
-            printf 'linux/%s CGO_ENABLED=0 ternal-api build PASS\n' "$arch"
-            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "dist/bin/ternal-anchor-linux-$arch" ./cmd/ternal-anchor
-            printf 'linux/%s CGO_ENABLED=0 ternal-anchor build PASS\n' "$arch"
-          done
 
       - name: Verify packaging and deployment contracts
         run: |
@@ -96,55 +84,124 @@ jobs:
           sh deploy/k8s-secret-helpers.test.sh
           sh deploy/e2e/local-go-smoke.sh
           sh deploy/pigeons-smoke/transport-matrix.test.sh
-          python3 deploy/release/release-candidate-workflow.test.py
           sh deploy/release/qualify-native-archives.test.sh
-          python3 deploy/release/tag-release-workflow.test.py
-          sh deploy/release/verify-candidate-capsule.test.sh
           sh deploy/vind/helm-render-check.sh
+
+  go-test:
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install pinned static-check tools
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          install -d "$RUNNER_TEMP/ternal-tools"
+          curl --fail --location --silent --show-error \
+            --output "$RUNNER_TEMP/ternal-tools/helm.tar.gz" \
+            https://get.helm.sh/helm-v4.2.3-linux-amd64.tar.gz
+          echo "e9b88b4ee95b18c706839c28d3a0220e5bc470e9cd9262410c90793c45ff8b7c  $RUNNER_TEMP/ternal-tools/helm.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/ternal-tools/helm.tar.gz" \
+            -C "$RUNNER_TEMP/ternal-tools" --strip-components=1 linux-amd64/helm
+          curl --fail --location --silent --show-error \
+            --output "$RUNNER_TEMP/ternal-tools/yq" \
+            https://github.com/mikefarah/yq/releases/download/v4.53.3/yq_linux_amd64
+          echo "fa52a4e758c63d38299163fbdd1edfb4c4963247918bf9c1c5d31d84789eded4  $RUNNER_TEMP/ternal-tools/yq" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/ternal-tools/helm" "$RUNNER_TEMP/ternal-tools/yq"
+          echo "$RUNNER_TEMP/ternal-tools" >> "$GITHUB_PATH"
+
+      - name: Check source and workflows
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 deploy/security/render_trustguard_test.py
+          sh deploy/security/managed-trustguard.test.sh
+          sh deploy/security/managed-controller.test.sh
+          test -z "$(gofmt -l cmd internal)"
+          go vet ./...
+          "$(go env GOPATH)/bin/actionlint" -shellcheck '' -pyflakes ''
+
+      - name: Run Go race suite
+        run: go test -race -count=1 -timeout=10m ./...
+
+  go-build:
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: true
+      matrix:
+        target: [linux-amd64, linux-arm64]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build Linux static binaries
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -eu
+          arch=${TARGET#linux-}
+          CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "dist/bin/ternal-api-linux-$arch" ./cmd/ternal-api
+          printf 'linux/%s CGO_ENABLED=0 ternal-api build PASS\n' "$arch"
+          CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "dist/bin/ternal-anchor-linux-$arch" ./cmd/ternal-anchor
+          printf 'linux/%s CGO_ENABLED=0 ternal-anchor build PASS\n' "$arch"
+
+  scratch-init:
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PROBE_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
+      PROBE_IMAGE: ternal-local-probe:${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+
+      - name: Verify scratch probe image is absent
+        run: |
+          image="$PROBE_IMAGE"
+          ids=$(timeout --kill-after=2s 30s docker image ls -q "$image")
+          test -z "$ids"
+
+      - name: Build scratch probe image
+        run: |
+          owner="$PROBE_OWNER"
+          image="$PROBE_IMAGE"
+          docker build --tag "$image" --label "ternal.probe.owner=$owner" .
 
       - name: Verify scratch init command dispatch
         timeout-minutes: 15
         run: |
-          owner="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          image="ternal-local-probe:$owner"
-          containers=''
+          owner="$PROBE_OWNER"
+          image="$PROBE_IMAGE"
           dc() { timeout --kill-after=2s 30s docker "$@"; }
-          cleanup() {
-            original=$?
-            trap - EXIT INT TERM HUP
-            set +e
-            failed=0
-            for name in $containers; do
-              ids=$(dc ps -aq --filter "name=^/$name$") || { failed=1; continue; }
-              if [ -n "$ids" ]; then
-                label=$(dc inspect --format '{{index .Config.Labels "ternal.probe.owner"}}' "$name")
-                if [ "$label" != "$owner" ]; then failed=1; continue; fi
-                dc rm --force "$name" || failed=1
-              fi
-              ids=$(dc ps -aq --filter "name=^/$name$") || failed=1
-              [ -z "$ids" ] || failed=1
-            done
-            ids=$(dc image ls -q "$image") || failed=1
-            if [ -n "$ids" ]; then
-              label=$(dc image inspect --format '{{index .Config.Labels "ternal.probe.owner"}}' "$image")
-              if [ "$label" = "$owner" ]; then dc image rm "$image" || failed=1; else failed=1; fi
-            fi
-            ids=$(dc image ls -q "$image") || failed=1
-            [ -z "$ids" ] || failed=1
-            [ "$original" -eq 0 ] || exit "$original"
-            exit "$failed"
-          }
-          trap cleanup EXIT
-          trap 'exit 130' INT
-          trap 'exit 143' TERM HUP
-          existing=$(dc image ls -q "$image")
-          test -z "$existing"
-          docker build --tag "$image" --label "ternal.probe.owner=$owner" .
+          ids=$(dc image ls -q "$image")
+          test -n "$ids"
+          label=$(dc image inspect --format '{{index .Config.Labels "ternal.probe.owner"}}' "$image")
+          test "$label" = "$owner"
           for command in local-preflight local-restore; do
             name="ternal-local-probe-$owner-$command"
             existing=$(dc ps -aq --filter "name=^/$name$")
             test -z "$existing"
-            containers="$containers $name"
             set +e
             output=$(timeout --kill-after=5s 60s docker run --name "$name" \
               --label "ternal.probe.owner=$owner" --rm --network none --read-only --cap-drop=ALL \
@@ -155,12 +212,39 @@ jobs:
             printf '%s\n' "$output" | grep -Fx 'ternal-api: local-preflight requires TERNAL_DATA_LOCAL=1'
           done
 
+      - name: Verify scratch probe cleanup
+        if: ${{ always() }}
+        timeout-minutes: 2
+        run: |
+          owner="$PROBE_OWNER"
+          image="$PROBE_IMAGE"
+          dc() { timeout --kill-after=2s 30s docker "$@"; }
+          failed=0
+          for command in local-preflight local-restore; do
+            name="ternal-local-probe-$owner-$command"
+            ids=$(dc ps -aq --filter "name=^/$name$") || { failed=1; continue; }
+            if [ -n "$ids" ]; then
+              label=$(dc inspect --format '{{index .Config.Labels "ternal.probe.owner"}}' "$name") || failed=1
+              if [ "$label" = "$owner" ]; then dc rm --force "$name" || failed=1; else failed=1; fi
+            fi
+            ids=$(dc ps -aq --filter "name=^/$name$") || failed=1
+            [ -z "$ids" ] || failed=1
+          done
+          ids=$(dc image ls -q "$image") || failed=1
+          if [ -n "$ids" ]; then
+            label=$(dc image inspect --format '{{index .Config.Labels "ternal.probe.owner"}}' "$image") || failed=1
+            if [ "$label" = "$owner" ]; then dc image rm "$image" || failed=1; else failed=1; fi
+          fi
+          ids=$(dc image ls -q "$image") || failed=1
+          [ -z "$ids" ] || failed=1
+          test "$failed" -eq 0
+
   object-store-contract:
+    needs: guard
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     strategy:
-      fail-fast: false
-      max-parallel: 1
+      fail-fast: true
       matrix:
         provider: [s3, gcs, azure]
     env:
@@ -227,6 +311,7 @@ jobs:
           retention-days: 7
 
   local-admission:
+    needs: guard
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -277,3 +362,24 @@ jobs:
           path: ${{ steps.local_admission.outputs.diagnostics_path }}
           if-no-files-found: error
           retention-days: 7
+
+  test:
+    if: ${{ always() }}
+    needs:
+      - guard
+      - build-contracts
+      - go-test
+      - go-build
+      - scratch-init
+      - object-store-contract
+      - local-admission
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every CI gate
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -eu
+          printf '%s\n' "$CI_NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          printf '%s\n' "$CI_NEEDS" | jq -e 'type == "object" and length == 7 and all(.[]; .result == "success")' >/dev/null
