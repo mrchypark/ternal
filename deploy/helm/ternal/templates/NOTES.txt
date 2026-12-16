@@ -42,7 +42,7 @@ DATA MODE: {{ default "standalone" .Values.data.mode }}
 {{- end }}
 {{- if eq (default "standalone" .Values.data.mode) "ha" }}
 {{- if .Values.operator.enabled }}
-  The separately installed official Rhiza v0.39.2 Operator owns the embedded
+  The separately installed official Rhiza v0.40.0 Operator owns the embedded
   Deployment, its three initial voters, identity handoff, membership and PDB.
   Confirm EmbeddedRuntime=true and before-ack in the external runtime profile.
   Check status.appliedVoterCount and /ready. Do not scale or replace Pods by hand.
