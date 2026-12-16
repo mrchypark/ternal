@@ -168,7 +168,7 @@ jobs:
           test -z "$existing"
           timeout --kill-after=5s 120s docker run --name "$probe" \
             --label "ternal.probe.owner=$owner" --rm --network none \
-            -v "$PWD/dist:/archives:ro" ubuntu:24.04 sh -ec '
+            -v "$PWD/dist:/archives:ro" mirror.gcr.io/library/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 sh -ec '
             test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.39"
             mkdir /probe
             cd /probe

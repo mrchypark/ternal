@@ -14,7 +14,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/ternal-local-admission.XXXXXX")
 name=ternal-local-admission-$(date +%s)-$$
 context=kind-$name
 # Official v0.31.0 node matrix: https://github.com/kubernetes-sigs/kind/releases/tag/v0.31.0
-node_image=kindest/node:v1.34.3@sha256:08497ee19eace7b4b5348db5c6a1591d7752b164530a36f855cb0f2bdcbadd48
+node_image=mirror.gcr.io/kindest/node:v1.34.3@sha256:08497ee19eace7b4b5348db5c6a1591d7752b164530a36f855cb0f2bdcbadd48
 image=ghcr.io/mrchypark/ternal@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 export DOCKER_CONTEXT="${TERNAL_DOCKER_CONTEXT:-default}"
 export KIND_EXPERIMENTAL_PROVIDER=docker
