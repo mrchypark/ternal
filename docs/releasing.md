@@ -1,5 +1,31 @@
 # Releasing the Go port
 
+**v0.3.26 only:** Publish CLI bundles for Linux and macOS (amd64 and arm64)
+and agent bundles for Linux (amd64 and arm64). Omit both Windows ZIPs for
+this release; do not substitute older binaries. After merging, explicitly
+select the six-archive candidate on the reviewed `main` commit:
+
+```sh
+gh workflow run release-candidate.yaml --ref main -f release_tag=v0.3.26
+```
+
+For every other release, omit the input to build the full eight-archive set:
+
+```sh
+gh workflow run release-candidate.yaml --ref main
+```
+
+The input selects the inventory; it does not create a tag. Before tagging,
+check that the newest successful candidate for the exact commit has the
+intended inventory.
+
+Include the [Rhiza v0.39.2 migration requirements](rhiza-ha.md) in the release
+notes. Use a fresh Local directory or a new cluster with an unused archive
+prefix. In-place and rolling upgrades and physical restores from previous
+releases are unsupported. Preserve the original data, archive and identity;
+if migration is needed, export application data with the verified old runtime
+and import it into the fresh installation.
+
 The previous v0.2.0 RC manifests and qualification workflow belonged to the
 pre-port application and were removed. Their digests must never be reused for
 this breaking runtime.
@@ -35,8 +61,8 @@ those original roots and authorities; never clear evidence to bypass refusal.
 7. Download the published assets and verify `release-sha256.txt` before use.
 
 GitHub Actions is the only supported hosted build path. The manual
-`release-candidate.yaml` workflow has no inputs or automatic/reusable trigger,
-uses only read-only repository permission, builds every CLI platform natively,
+`release-candidate.yaml` workflow has no automatic/reusable trigger,
+uses only read-only repository permission, builds each selected CLI platform natively,
 and uploads a tagless candidate capsule. It rebuilds each archive from the same
 native binaries and requires byte equality before binding archive, source,
 pigeons repository, source, and lockfile digests in the capsule provenance. It does
@@ -65,8 +91,9 @@ The workflow publishes both the version tag and the exact-commit
 `ghcr.io/mrchypark/ternal:sha-<commit>` tag, scans the multi-platform image,
 creates SPDX SBOMs, and keyless-signs the resulting digest. It also packages
 `deploy/helm/ternal` with the tag version and records the chart archive SHA-256.
-The release contains native CLI bundles for Linux, macOS, and Windows on amd64
-and arm64, Linux agent bundles for both architectures, the chart, SBOMs,
+The standard inventory includes native CLI bundles for Linux, macOS, and
+Windows (except v0.3.26) on amd64 and arm64, Linux agent bundles for both
+architectures, the chart, SBOMs,
 signature evidence,
 checksums, and source/pigeons provenance. It is created as a draft, its exact
 asset inventory is checked, and only then is it published. The workflow does

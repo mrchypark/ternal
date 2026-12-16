@@ -2,7 +2,6 @@
 {{- $dataMode := default "standalone" $data.mode -}}
 {{- if eq $dataMode "standalone" -}}
 {{- include "ternal.workloadValidations" . -}}
-{{- $singleNodeEnabled := (default dict $data.singleNode).enabled | default false -}}
 {{- $dataIdentity := include "ternal.dataIdentity" . -}}
 {{- with (lookup "apps/v1" "Deployment" .Release.Namespace .Release.Name) -}}
 {{- $currentIdentity := index .spec.selector.matchLabels "ternal.dev/data-identity" -}}
@@ -19,7 +18,7 @@ metadata:
     app.kubernetes.io/instance: {{ .Release.Name }}
 spec:
   replicas: 1
-  {{- if $singleNodeEnabled }}
+  {{- if $data.objectStore.provider }}
   strategy:
     type: Recreate
   {{- end }}

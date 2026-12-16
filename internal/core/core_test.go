@@ -35,6 +35,22 @@ func TestEndpointIDOnlyRouteIsRejected(t *testing.T) {
 	}
 }
 
+func TestUnmanagedProxyUsesTernalTransport(t *testing.T) {
+	proxy, err := BuildProxyCommand(&RelayConfig{RelayURLs: []string{"https://relay.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proxy != "ternalctl transport-proxy %h --relay-url https://relay.example" {
+		t.Fatalf("proxy = %q", proxy)
+	}
+	if err := ValidateProxyCommand("ProxyCommand=" + proxy); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateProxyCommand("ProxyCommand=ternalctl transport-proxy %h"); !errors.Is(err, ErrMissingRoute) {
+		t.Fatalf("missing route: %v", err)
+	}
+}
+
 func TestEndpointIDRequiresIrohV1HexIdentity(t *testing.T) {
 	_, err := BuildGrantAwareSSHCommand("host-1", "endpoint-only", "ops", 22, &RelayConfig{RelayURLs: []string{"https://relay.example"}}, nil)
 	if !errors.Is(err, ErrInvalidEndpointID) {

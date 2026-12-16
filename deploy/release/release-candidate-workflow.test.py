@@ -12,6 +12,12 @@ expected_header = """name: Go release candidate archives
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Only v0.3.26 omits Windows; blank builds all platforms'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -30,10 +36,10 @@ for forbidden in (
     "cloudbuild",
     "google-github-actions",
 ):
-    if forbidden in workflow:
+    if forbidden in workflow.removeprefix(expected_header):
         raise SystemExit(f"release candidate workflow contains forbidden capability: {forbidden}")
 
-if not native.startswith("name: Native release assets\n\non:\n  workflow_call:\n\npermissions:\n  contents: read\n"):
+if not native.startswith("name: Native release assets\n\non:\n  workflow_call:\n    inputs:\n      unix_only:\n        type: boolean\n        required: false\n        default: false\n\npermissions:\n  contents: read\n"):
     raise SystemExit("native release workflow must be reusable with read-only contents permission")
 
 uses = re.findall(r"^\s*-?\s*uses:\s*([^\s]+)$", combined, re.MULTILINE)
@@ -84,7 +90,7 @@ if native.index(qualification) > native.index("      - name: Upload CLI archive"
 for required in (
     'set -- "${{ matrix.platform }}" "dist/${{ matrix.archive }}"',
     'linux-*) set -- "$@" "dist/ternal-agent-${{ matrix.platform }}.tar.gz"',
-    'endpoint-id --key-dir "/probe/$bundle-keys"',
+    'transport-identity --key-dir "/probe/$bundle-keys"',
     'test "$first" = "$second"',
     'device-keygen /probe/device.key',
     'test "$(stat -c %a /probe/device.key)" = 600',

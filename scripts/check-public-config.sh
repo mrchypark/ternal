@@ -42,6 +42,8 @@ if git grep --untracked -n -E "$storage_engine_name" -- . \
 	exit 1
 fi
 
+# Managed admission consumes SDK output. No literal operator settings are exempt.
+
 # One exact declaration records upstream names solely to reject them in Local
 # mode. Inspect the rest of that file normally; positive reads are not exempt.
 if test -f internal/store/local_config.go; then

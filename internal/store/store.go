@@ -19,7 +19,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/mrchypark/rhiza"
+	"github.com/mrchypark/rhiza/pkg/managedruntime"
+	"github.com/mrchypark/rhiza/pkg/operator"
 	"github.com/mrchypark/ternal/internal/core"
+	"github.com/mrchypark/ternal/internal/operatoridentity"
 )
 
 const (
@@ -108,7 +111,19 @@ func (s *Store) acquireRead(ctx context.Context) (release func(), ok bool) {
 // endpoints. The operator drives them over TERNAL_OPERATOR_BIND; Ternal's own
 // configuration stays TERNAL_* and never names the storage engine.
 func (s *Store) OperatorHandler() http.Handler {
-	return s.db.db.OperatorHandler()
+	if direct, ok := s.db.db.(*rhiza.DB); ok {
+		return direct.OperatorHandler()
+	}
+	return http.NotFoundHandler()
+}
+
+// WithGuardProbe lets the SDK answer operator challenges against the same
+// live host that serves SQL. Direct apps have no guard and retain their router.
+func (s *Store) WithGuardProbe(next http.Handler) http.Handler {
+	if app, ok := s.db.db.(managedruntime.App); ok {
+		return managedruntime.WithGuardProbe(next, app)
+	}
+	return next
 }
 
 type NewHost struct {
@@ -237,6 +252,10 @@ func Open(ctx context.Context, dataDir string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
+	return initializeStore(ctx, db, dbPath)
+}
+
+func initializeStore(ctx context.Context, db *rhizaSQL, dbPath string) (*Store, error) {
 	startupCtx, cancelStartup := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancelStartup()
 	if err := db.WaitReady(startupCtx); err != nil {
@@ -286,7 +305,118 @@ func Open(ctx context.Context, dataDir string) (*Store, error) {
 }
 
 func OpenFromEnv(ctx context.Context) (*Store, error) {
-	return Open(ctx, envOr("TERNAL_DATA_DIR", "ternal-data"))
+	if expected := os.Getenv("TERNAL_DATA_SCHEMA_VERSION"); expected != "" && expected != fmt.Sprint(schemaVersion) {
+		return nil, fmt.Errorf("TERNAL_DATA_SCHEMA_VERSION must be %d for this binary", schemaVersion)
+	}
+	if os.Getenv("TERNAL_OPERATOR_BIND") != "" {
+		return nil, fmt.Errorf("legacy operator listener is incompatible with the app runtime")
+	}
+	dir := envOr("TERNAL_DATA_DIR", "ternal-data")
+	var app managedruntime.App
+	var err error
+	if operatoridentity.Managed() {
+		if err := validateManagedStorage(); err != nil {
+			return nil, err
+		}
+		app, err = managedruntime.OpenAppFromEnvironment(ctx)
+	} else {
+		if _, present := os.LookupEnv("TERNAL_GUARD_SERVICE"); present {
+			return nil, fmt.Errorf("TERNAL_GUARD_SERVICE requires a managed identity")
+		}
+		config, configErr := rhizaConfigFromEnv(dir)
+		if configErr != nil {
+			return nil, configErr
+		}
+		if err := prepareLocalOpen(ctx, config); err != nil {
+			return nil, fmt.Errorf("data mode preflight: %w", err)
+		}
+		app, err = operatoridentity.OpenDirect(ctx, config)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open app runtime: %w", err)
+	}
+	return initializeStore(ctx, &rhizaSQL{db: app}, filepath.Join(dir, "ternal.db"))
+}
+
+// The operator supplies the physical generation and credentials. The external
+// Ternal anchor binds the logical cluster and public archive root, never a
+// second independently selected object store.
+func validateManagedStorage() error {
+	if os.Getenv("TERNAL_DATA_LOCAL") == "1" || os.Getenv("TERNAL_DATA_CLUSTER_MEMBERS") != "" ||
+		os.Getenv("TERNAL_DATA_NODE_ID") != "" || os.Getenv("TERNAL_OBJECT_STORE_DIR") != "" {
+		return fmt.Errorf("direct data settings cannot be used with a managed identity")
+	}
+	if os.Getenv("TERNAL_DATA_CLUSTER_ID") == "" || os.Getenv("TERNAL_OBJECT_STORE_BUCKET") == "" ||
+		os.Getenv("TERNAL_OBJECT_STORE_PREFIX") == "" || os.Getenv("TERNAL_OBJECT_STORE_DURABILITY") != "before-ack" {
+		return fmt.Errorf("managed runtime requires an explicit cluster, archive root and before-ack durability")
+	}
+	if _, err := trustAnchorFromEnv(); err != nil {
+		return err
+	}
+	f, err := os.Open(operator.V1Alpha2ManagedRuntimeProfilePath)
+	if err != nil {
+		return fmt.Errorf("managed runtime profile unavailable: %w", err)
+	}
+	defer f.Close()
+	p, err := operator.DecodeV1Alpha2RuntimeProfile(f)
+	if err != nil {
+		return fmt.Errorf("invalid managed runtime profile: %w", err)
+	}
+	return matchManagedStorage(p)
+}
+
+func matchManagedStorage(p operator.V1Alpha2RuntimeProfile) error {
+	s := p.Storage
+	c := recoveryStorageFromEnv()
+	// Compare the logical root, not a generation's physical prefix. Rhiza
+	// verifies that prefix against the live assignment and replacement pin.
+	if !p.EmbeddedRuntime || p.ApplicationProtocol != "rhiza-managed-request-append-only/v1" ||
+		s.ObjStoreDurability != "before-ack" || string(s.ObjStoreProvider) != c.Provider ||
+		s.ObjStoreBucket != c.Bucket || s.ObjStorePrefix != c.Prefix ||
+		s.ObjStoreInsecure != c.Insecure || s.ObjStoreRegion != c.Region {
+		return fmt.Errorf("managed runtime protocol or archive differs from Ternal configuration")
+	}
+	if c.Provider == "azure" {
+		// The SDK uses a suffix unless the connection string selects the
+		// Blob service. Bind the effective URL, not the generic endpoint.
+		profile := azureStorageConfig{
+			Account:          s.ObjStoreAzureStorageAccount,
+			ConnectionString: s.ObjStoreAzureConnectionString,
+			Emulator:         c.Azure.Emulator,
+			BlobEndpoint: azureEndpointFromRhiza(rhiza.Config{
+				ObjStoreAzureStorageAccount:   s.ObjStoreAzureStorageAccount,
+				ObjStoreAzureConnectionString: s.ObjStoreAzureConnectionString,
+				ObjStoreEndpoint:              s.ObjStoreEndpoint,
+			}),
+		}
+		if _, err := profile.normalized(); err != nil || c.azureErr != nil || profile.Account != c.Azure.Account || profile.BlobEndpoint != c.Azure.BlobEndpoint {
+			return fmt.Errorf("managed Azure account or Blob endpoint differs from Ternal configuration")
+		}
+	} else if s.ObjStoreEndpoint != c.Endpoint {
+		return fmt.Errorf("managed archive endpoint differs from Ternal configuration")
+	}
+	// Offline Helm rendering cannot inspect the private profile. Bind its
+	// guard to the exact Service for which the chart restricts probe traffic.
+	service, guarded := os.LookupEnv("TERNAL_GUARD_SERVICE")
+	if guarded != (p.GuardOnly != nil) || (guarded && (service == "" || service != p.GuardOnly.Service)) {
+		return fmt.Errorf("managed GuardOnly service differs from Ternal configuration")
+	}
+	if p.GuardOnly != nil {
+		if p.GuardOnly.Version != operator.GuardOnlyVersion || p.GuardOnly.SQLSecret != nil || p.GuardOnly.Policy.AllowDataLoss {
+			return fmt.Errorf("managed recovery requires embedded before-ack guard without a SQL Secret")
+		}
+		// The SDK authenticates a challenge with the runtime profile's admin
+		// token. It must not also be a Ternal application credential.
+		if len(s.AdminToken) < 32 || !operator.ValidGuardBearerToken(s.AdminToken) {
+			return fmt.Errorf("managed recovery requires a dedicated bearer token of at least 32 bytes")
+		}
+		for _, key := range []string{"TERNAL_DATA_ADMIN_TOKEN", "TERNAL_SESSION_KEY", "TERNAL_OIDC_CLIENT_SECRET", "TERNAL_RELAY_ACCESS_TOKEN"} {
+			if s.AdminToken == os.Getenv(key) {
+				return fmt.Errorf("managed recovery credential must differ from %s", key)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Store) Close() error {
@@ -1740,7 +1870,7 @@ func (s *Store) CreateRelayAccessGrant(ctx context.Context, hostID, clientEndpoi
 	id := newID()
 	auditID := newID()
 	now := nowUnix()
-	after, _ := json.Marshal(map[string]any{"grant_id": id, "expires_at": now + ttlSeconds})
+	after, _ := json.Marshal(map[string]any{"grant_id": id, "endpoint_id": clientEndpointID, "expires_at": now + ttlSeconds})
 	response, err := s.db.ExecTransactionResult(ctx,
 		rhiza.SQLStatement{SQL: `INSERT INTO relay_access_grants (id, host_id, client_endpoint_id, expires_at, created_at) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM hosts h JOIN devices d ON d.host_id = h.id WHERE h.id = ? AND h.status != 'revoked' AND d.state != 'revoked')`, Args: []any{id, hostID, clientEndpointID, now + ttlSeconds, now, hostID}},
 		rhiza.SQLStatement{SQL: `INSERT INTO audit_events (id, action, resource, resource_id, user_id, before_json, after_json, created_at) SELECT ?, 'relay.grant.created', 'host', ?, ?, NULL, ?, ? WHERE EXISTS (SELECT 1 FROM relay_access_grants WHERE id = ?)`, Args: []any{auditID, hostID, userID, string(after), now, id}},
@@ -1763,7 +1893,7 @@ func (s *Store) RenewRelayAccessGrant(ctx context.Context, hostID, endpointID, a
 	id := newID()
 	auditID := newID()
 	now := nowUnix()
-	after, _ := json.Marshal(map[string]any{"grant_id": id, "expires_at": now + ttlSeconds})
+	after, _ := json.Marshal(map[string]any{"grant_id": id, "endpoint_id": endpointID, "expires_at": now + ttlSeconds})
 	response, err := s.db.ExecTransactionResult(ctx,
 		rhiza.SQLStatement{SQL: `DELETE FROM relay_access_grants WHERE host_id = ? AND client_endpoint_id = ? AND EXISTS (SELECT 1 FROM hosts h JOIN devices d ON d.host_id = h.id WHERE h.id = ? AND h.status != 'revoked' AND d.state != 'revoked')`, Args: []any{hostID, endpointID, hostID}},
 		rhiza.SQLStatement{SQL: `INSERT INTO relay_access_grants (id, host_id, client_endpoint_id, expires_at, created_at) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM hosts h JOIN devices d ON d.host_id = h.id WHERE h.id = ? AND h.status != 'revoked' AND d.state != 'revoked')`, Args: []any{id, hostID, endpointID, now + ttlSeconds, now, hostID}},

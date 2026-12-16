@@ -1,0 +1,4 @@
+enable_relay = true
+http_bind_addr = "[::]:3340"
+enable_quic_addr_discovery = false
+access.http.url = "http://127.0.0.1:24382/internal/iroh-relay/access"

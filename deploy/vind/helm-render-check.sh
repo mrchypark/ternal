@@ -154,6 +154,23 @@ for required in \
 done
 
 for rendered in "$tmp/standalone-durable.yaml" "$tmp/ha.yaml"; do
+	# Explicit env must win over stale Secret values on both SDK voter paths.
+	yq 'select(.kind=="Deployment" or .kind=="StatefulSet") | .spec.template.spec.containers[] | select(.name=="ternal-api")' "$rendered" >"$tmp/voter.yaml"
+	[ "$(yq '.env | length' "$tmp/voter.yaml")" = "$(yq '.env | map(.name) | unique | length' "$tmp/voter.yaml")" ]
+	[ "$(yq '.args | length' "$tmp/voter.yaml")" = 0 ]
+	yq '.env | map({"key": .name, "value": .value}) | from_entries' "$tmp/voter.yaml" >"$tmp/voter-env.yaml"
+	[ "$(yq '.TERNAL_DATA_LOCAL' "$tmp/voter-env.yaml")" = 0 ]
+	[ "$(yq '.TERNAL_OBJECT_STORE_DURABILITY' "$tmp/voter-env.yaml")" = before-ack ]
+	[ "$(yq '.TERNAL_OBJECT_STORE_BUCKET' "$tmp/voter-env.yaml")" = "$(yq 'select(.kind=="ConfigMap") | .data.TERNAL_OBJECT_STORE_BUCKET' "$rendered")" ]
+	[ "$(yq '.TERNAL_OBJECT_STORE_PREFIX' "$tmp/voter-env.yaml")" = "$(yq 'select(.kind=="ConfigMap") | .data.TERNAL_OBJECT_STORE_PREFIX' "$rendered")" ]
+	if [ "$rendered" = "$tmp/ha.yaml" ]; then
+		[ "$(yq '.TERNAL_DATA_MULTI_NODE' "$tmp/voter-env.yaml")" = 1 ]
+		[ "$(yq '.env[] | select(.name=="TERNAL_DATA_CLUSTER_MEMBERS") | .valueFrom.secretKeyRef.name' "$tmp/voter.yaml")" = ternal-runtime ]
+	else
+		[ "$(yq '.TERNAL_DATA_MULTI_NODE' "$tmp/voter-env.yaml")" = 0 ]
+		[ "$(yq '.TERNAL_DATA_CLUSTER_MEMBERS' "$tmp/voter-env.yaml")" = '' ]
+		[ "$(yq 'select(.kind=="Deployment") | .spec.strategy.type' "$rendered")" = Recreate ]
+	fi
 	grep -q 'name: TERNAL_TRUST_ANCHOR_CONFIGMAP' "$rendered"
 	grep -q 'value: "ternal-trust-floor"' "$rendered"
 	grep -q 'name: TERNAL_TRUST_ANCHOR_NAMESPACE' "$rendered"
@@ -168,8 +185,8 @@ ha_identity=$(grep 'ternal.dev/data-identity:' "$tmp/ha.yaml" | head -1 | awk '{
 [ -n "$ha_identity" ]
 grep -q "name: ternal-data-$ha_identity" "$tmp/ha.yaml"
 
-# Without the operator the HA pods name nothing upstream.
-if grep -q 'RHIZA_' "$tmp/ha.yaml"; then
+# Only the explicit direct mode selector is projected.
+if grep 'RHIZA_' "$tmp/ha.yaml" | grep -v 'name: RHIZA[_]APP_MODE$'; then
 	echo "HA render without the operator names upstream variables" >&2
 	exit 1
 fi
@@ -393,7 +410,7 @@ local_render >"$tmp/local.yaml"
 grep -q '^  replicas: 1$' "$tmp/local.yaml"
 grep -q '^    type: OnDelete$' "$tmp/local.yaml"
 grep -q 'manually seeded' "$chart/templates/NOTES.txt"
-if grep -Eq 'kind: Deployment|kind: PersistentVolumeClaim|volumeClaimTemplates:|claimName:|rhiza.mrchypark.dev|RHIZA_|name: data-peer|name: recovery|hostPath:' "$tmp/local.yaml"; then
+if grep -v 'name: RHIZA[_]APP_MODE$' "$tmp/local.yaml" | grep -Eq 'kind: Deployment|kind: PersistentVolumeClaim|volumeClaimTemplates:|claimName:|rhiza.mrchypark.dev|RHIZA_|name: data-peer|name: recovery|hostPath:'; then
 	echo "Local render includes an Operator, HA port, PVC, host path, or upstream environment" >&2; exit 1
 fi
 for role in initContainers containers; do
@@ -498,7 +515,7 @@ yq 'sort_keys(.)' "$tmp/single-direct.yaml" >"$tmp/single-direct-sorted.yaml"
 yq 'sort_keys(.)' "$tmp/single-effective.yaml" >"$tmp/single-effective-sorted.yaml"
 cmp "$tmp/single-direct-sorted.yaml" "$tmp/single-effective-sorted.yaml"
 upstream=RHIZA
-if yq '.env[].name' "$tmp/single-api.yaml" | grep -q "^${upstream}_"; then
+if yq '.env[].name' "$tmp/single-api.yaml" | grep -v "^${upstream}_APP_MODE$" | grep -q "^${upstream}_"; then
 	echo "standalone unnecessarily projects Operator identity aliases" >&2; exit 1
 fi
 for provider in gcs azure; do

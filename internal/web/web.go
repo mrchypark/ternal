@@ -3,6 +3,8 @@ package web
 import (
 	"bytes"
 	"embed"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	ui "github.com/mrchypark/elysdui/ui/gohtmx"
 	"github.com/mrchypark/ternal/internal/auth"
 	"github.com/mrchypark/ternal/internal/core"
@@ -47,13 +50,17 @@ type pageData struct {
 	OutOfBand                bool
 }
 type navItem struct{ View, Label string }
-type tableData struct {
-	ID, Caption, EmptyLabel string
-	Columns                 []column
-	Rows                    []row
+type tableData = ui.TableArgs
+type column = ui.TableColumn
+type row = ui.TableRow
+
+func newRow(cells ...string) row {
+	values := make([]any, len(cells))
+	for i, cell := range cells {
+		values[i] = cell
+	}
+	return row{Cells: values}
 }
-type column struct{ Label string }
-type row struct{ Cells []string }
 
 func (s *Server) Index(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -158,7 +165,7 @@ func (s *Server) view(r *http.Request, identity *auth.AuthContext, view string) 
 func newTable(id, caption, empty string, headers ...string) tableData {
 	table := tableData{ID: id, Caption: caption, EmptyLabel: empty}
 	for _, label := range headers {
-		table.Columns = append(table.Columns, column{label})
+		table.Columns = append(table.Columns, column{Label: label})
 	}
 	return table
 }
@@ -166,39 +173,54 @@ func newTable(id, caption, empty string, headers ...string) tableData {
 func hostsTable(items []core.Host) tableData {
 	table := newTable("hosts-table", "Registered SSH hosts", "No hosts registered yet.", "Name", "Status", "User", "Port", "Endpoint", "Last seen")
 	for _, item := range items {
-		table.Rows = append(table.Rows, row{[]string{item.Name, status(item.Status), item.SSHUser, strconv.Itoa(int(item.SSHPort)), short(item.EndpointID), formatUnix(item.LastSeen)}})
+		table.Rows = append(table.Rows, newRow(item.Name, status(item.Status), item.SSHUser, strconv.Itoa(int(item.SSHPort)), short(item.EndpointID), formatUnix(item.LastSeen)))
 	}
 	return table
 }
 func keysTable(items []store.SshKey) tableData {
 	table := newTable("keys-table", "Registered SSH public keys", "No SSH keys registered yet.", "Fingerprint", "Public key", "Created")
 	for _, item := range items {
-		table.Rows = append(table.Rows, row{[]string{short(item.Fingerprint), short(item.PublicKey), formatTime(item.CreatedAt)}})
+		table.Rows = append(table.Rows, newRow(short(item.Fingerprint), short(item.PublicKey), formatTime(item.CreatedAt)))
 	}
 	return table
 }
 func policiesTable(items []core.Policy) tableData {
 	table := newTable("policies-table", "Organization access policies", "No policies configured yet.", "Name", "Principal", "Host selector", "SSH users", "Expires")
 	for _, item := range items {
-		table.Rows = append(table.Rows, row{[]string{item.Name, item.Principal, item.HostSelector, strings.Join(item.SSHUsers, ", "), formatUnix(item.ExpiresAt)}})
+		table.Rows = append(table.Rows, newRow(item.Name, item.Principal, item.HostSelector, strings.Join(item.SSHUsers, ", "), formatUnix(item.ExpiresAt)))
 	}
 	return table
 }
 func accessTables(grants []store.AccessGrant, requests []store.AccessRequest) []tableData {
 	issued := newTable("grants-table", "Issued access grants", "No active grants.", "User", "Host", "SSH user", "Expires")
 	for _, item := range grants {
-		issued.Rows = append(issued.Rows, row{[]string{item.UserID, item.HostID, item.SSHUser, formatTime(item.ExpiresAt)}})
+		issued.Rows = append(issued.Rows, newRow(item.UserID, item.HostID, item.SSHUser, formatTime(item.ExpiresAt)))
 	}
 	decisions := newTable("requests-table", "Access request decisions", "No access requests recorded.", "Requester", "Host", "SSH user", "Status", "Created")
 	for _, item := range requests {
-		decisions.Rows = append(decisions.Rows, row{[]string{item.UserID, item.HostID, item.SSHUser, status(item.Status), formatTime(item.CreatedAt)}})
+		decisions.Rows = append(decisions.Rows, newRow(item.UserID, item.HostID, item.SSHUser, status(item.Status), formatTime(item.CreatedAt)))
 	}
 	return []tableData{issued, decisions}
 }
 func auditTable(items []store.AuditEvent) tableData {
-	table := newTable("audit-table", "Audit events", "No audit events recorded.", "Time", "Actor", "Action", "Target")
+	table := newTable("audit-table", "Audit events", "No audit events recorded.", "Time", "Actor", "Action", "Target", "Relay grant ID", "Endpoint ID", "Expires at (Unix)", "Event at (Unix)")
 	for _, item := range items {
-		table.Rows = append(table.Rows, row{[]string{formatTime(item.CreatedAt), item.UserID, item.Action, item.Resource + " / " + item.ResourceID}})
+		grant, endpoint, expiry := "", "", ""
+		if item.Action == "relay.grant.created" || item.Action == "relay.grant.renewed" {
+			var fields struct {
+				GrantID    string `json:"grant_id"`
+				EndpointID string `json:"endpoint_id"`
+				ExpiresAt  int64  `json:"expires_at"`
+			}
+			if json.Unmarshal(item.After, &fields) == nil {
+				id, idErr := uuid.Parse(fields.GrantID)
+				_, endpointErr := hex.DecodeString(fields.EndpointID)
+				if idErr == nil && id.String() == fields.GrantID && endpointErr == nil && len(fields.EndpointID) == 64 && strings.ToLower(fields.EndpointID) == fields.EndpointID && fields.ExpiresAt > 0 {
+					grant, endpoint, expiry = fields.GrantID, fields.EndpointID, strconv.FormatInt(fields.ExpiresAt, 10)
+				}
+			}
+		}
+		table.Rows = append(table.Rows, newRow(formatTime(item.CreatedAt), item.UserID, item.Action, item.Resource+" / "+item.ResourceID, grant, endpoint, expiry, strconv.FormatInt(item.CreatedAt, 10)))
 	}
 	return table
 }

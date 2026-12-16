@@ -1,5 +1,11 @@
+{{- if .Values.operator.guardOnly }}
+  Guarded: no Helm-owned Service. After all three source voters are ready,
+  create the dedicated {{ .Release.Name }} Service using the live CR UID.
+  Review docs/rhiza-ha.md before installation. Keep /recovery/probe private.
+{{- else }}
 Port-forward:
   kubectl port-forward svc/{{ .Release.Name }} {{ .Values.service.port }}:{{ .Values.service.port }}
+{{- end }}
 
 {{- if (default dict .Values.goauthy).enabled }}
 OIDC MODE: bundled ({{ include "ternal.goauthyName" . }} -> {{ include "ternal.goauthyIssuer" . }})
@@ -8,10 +14,10 @@ OIDC MODE: external ({{ .Values.oidc.issuer }})
 {{- end }}
 
 DATA MODE: {{ default "standalone" .Values.data.mode }}
-{{- if (default dict .Values.data.singleNode).enabled }}
+{{- if and (eq (default "standalone" .Values.data.mode) "standalone") .Values.data.objectStore.provider }}
   Durable single embedded voter, not HA or Local. No restore init is needed:
   the API opens the SDK, restores the archive if needed, then gates readiness.
-  OnDelete disables automatic rolling updates, not automatic node-loss recovery.
+  Recreate prevents overlapping rollout replicas, but is not writer fencing.
   Apply the external trust guard with --data-mode=standalone and
   --standalone-workload-name={{ .Release.Name }} before creating this workload.
   The replica cap is not fencing. Verify the old writer has stopped, or fence
@@ -35,16 +41,29 @@ DATA MODE: {{ default "standalone" .Values.data.mode }}
   ternal-local-v1 domain; a legacy trust anchor must not be reused.
 {{- end }}
 {{- if eq (default "standalone" .Values.data.mode) "ha" }}
+{{- if .Values.operator.enabled }}
+  The separately installed official Rhiza v0.39.2 Operator owns the embedded
+  Deployment, its three initial voters, identity handoff, membership and PDB.
+  Confirm EmbeddedRuntime=true and before-ack in the external runtime profile.
+  Check status.appliedVoterCount and /ready. Do not scale or replace Pods by hand.
+{{- if .Values.operator.guardOnly }}
+  GuardOnly: recovery mode {{ .Values.operator.automaticRecovery }}. Verify the
+  embedded-guard-armed annotation for automatic recovery. No recovery chaining.
+{{- else }}
+  Ordinary embedded mode does not perform whole-generation recovery.
+{{- end }}
+{{- else }}
   Three embedded voters use emptyDir-backed local WAL and identity state, the
   {{ .Release.Name }}-data headless Service, fixed Secret-backed membership,
   and shared Rhiza-certified object storage.
-  OnDelete prevents automatic pod replacement. With Rhiza 0.21, deleting a pod
+  OnDelete prevents automatic rolling updates. Deleting a pod
   loses its local voter state and requires fenced replacement/recovery, not an
   ordinary restart. Do not delete voters as a rolling upgrade procedure.
 {{- end }}
+{{- end }}
 
 DATA PERSISTENCE:
-  {{ .Release.Name }} always stores /data in emptyDir; no PVC is created.
+  {{ .Release.Name }} uses emptyDir for local data; no PVC is created.
 {{- if .Values.data.objectStore.provider }}
   Rhiza-certified object storage preserves certified application state.
   A single-voter archive restore requires the old instance to be fenced.

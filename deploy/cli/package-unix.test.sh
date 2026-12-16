@@ -43,9 +43,6 @@ if [ -z "$pigeons_test_bin" ]; then
 		'#!/bin/sh' \
 		'set -eu' \
 		'printf "%s\\n" "$*" >> "${TERNALCTL_TEST_TRANSPORT_LOG:?}"' \
-		'if [ "$1" = endpoint-id ]; then' \
-		'  printf "%s\\n" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \
-		'fi' \
 		>"$pigeons_test_bin"
 	chmod +x "$pigeons_test_bin"
 else

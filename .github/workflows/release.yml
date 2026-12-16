@@ -16,6 +16,8 @@ env:
 
 jobs:
   release:
+    outputs:
+      candidate: ${{ steps.candidate.outputs.run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -29,14 +31,35 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Require a qualified candidate before publishing anything
+      - name: Find the newest qualified candidate for this commit
+        id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
           set -euo pipefail
-          gh run list --repo "$GITHUB_REPOSITORY" --workflow release-candidate.yaml \
-            --commit "$GITHUB_SHA" --status success --limit 1 --json databaseId \
-            --jq '.[0].databaseId' | grep -Eq '^[0-9]+$'
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release-candidate.yaml \
+            --commit "$GITHUB_SHA" --status success --limit 20 --json databaseId \
+            --jq '.[].databaseId')
+          test -n "$runs"
+          run=$(printf '%s\n' "$runs" | head -n 1)
+          case "$run" in '' | *[!0-9]*) echo "invalid candidate run id: $run" >&2; exit 1 ;; esac
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+          echo "publishing candidate run $run built from $GITHUB_SHA"
+
+      - name: Download the exact qualified candidate capsule
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ternal-go-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/verified-candidate
+          run-id: ${{ steps.candidate.outputs.run }}
+          github-token: ${{ github.token }}
+
+      - name: Reject any unqualified archive bytes
+        shell: bash
+        run: |
+          sh deploy/release/verify-candidate-capsule.sh \
+            "$RUNNER_TEMP/verified-candidate" "$GITHUB_SHA" "${{ steps.candidate.outputs.run }}" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
 
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
@@ -223,39 +246,23 @@ jobs:
           name: release-${{ github.ref_name }}
           path: staged/release
 
-      - name: Find the newest qualified candidate for this commit
-        id: candidate
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release-candidate.yaml \
-            --commit "$GITHUB_SHA" --status success --limit 20 --json databaseId \
-            --jq '.[].databaseId')
-          test -n "$runs"
-          run=$(printf '%s\n' "$runs" | head -n 1)
-          case "$run" in '' | *[!0-9]*) echo "invalid candidate run id: $run" >&2; exit 1 ;; esac
-          echo "run=$run" >>"$GITHUB_OUTPUT"
-          echo "publishing candidate run $run built from $GITHUB_SHA"
-
       - name: Download the exact qualified candidate capsule
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: ternal-go-candidate-${{ github.sha }}
           path: staged/candidate
-          run-id: ${{ steps.candidate.outputs.run }}
+          run-id: ${{ needs.release.outputs.candidate }}
           github-token: ${{ github.token }}
 
       - name: Reject any unqualified archive bytes
         shell: bash
         run: |
           sh deploy/release/verify-candidate-capsule.sh \
-            staged/candidate "$GITHUB_SHA" "${{ steps.candidate.outputs.run }}" "$GITHUB_REPOSITORY"
+            staged/candidate "$GITHUB_SHA" "${{ needs.release.outputs.candidate }}" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
 
       - name: Bind and verify release assets
         env:
-          CANDIDATE_RUN_ID: ${{ steps.candidate.outputs.run }}
+          CANDIDATE_RUN_ID: ${{ needs.release.outputs.candidate }}
         shell: bash
         run: |
           set -euo pipefail
@@ -270,7 +277,11 @@ jobs:
           cp staged/release/signature-verification.json release/
           cp "staged/release/dist/release/ternal-$version.tgz" release/
           cp staged/release/dist/release/ternal-trustguard.py release/
-          cp staged/candidate/*.tar.gz staged/candidate/*.zip release/
+          if [ "$GITHUB_REF_NAME" = v0.3.26 ]; then
+            cp staged/candidate/*.tar.gz release/
+          else
+            cp staged/candidate/*.tar.gz staged/candidate/*.zip release/
+          fi
           expected='helm-chart-sha256.txt
           image-digest.txt
           sbom-amd64.spdx.json
@@ -287,6 +298,9 @@ jobs:
           ternalctl-windows-amd64.zip
           ternalctl-windows-arm64.zip'
           actual=$(find release -maxdepth 1 -type f -exec basename {} \; | sort)
+          if [ "$GITHUB_REF_NAME" = v0.3.26 ]; then
+            expected=$(printf '%s\n' "$expected" | grep -v '^ternalctl-windows-')
+          fi
           test "$actual" = "$expected"
           python3 - <<'PY'
           import hashlib
@@ -347,6 +361,7 @@ jobs:
             tar -tzf "$archive" | grep -E '/ternalctl$' >/dev/null
             tar -tzf "$archive" | grep -E '/pigeons$' >/dev/null
           done
+          shopt -s nullglob
           for archive in release/ternalctl-*.zip; do
             unzip -Z1 "$archive" | grep -E '/ternalctl\.exe$' >/dev/null
             unzip -Z1 "$archive" | grep -E '/pigeons\.exe$' >/dev/null
@@ -368,8 +383,12 @@ jobs:
           fi
           prerelease=()
           case "$GITHUB_REF_NAME" in *-*) prerelease=(--prerelease) ;; esac
+          notes=()
+          if [ "$GITHUB_REF_NAME" = v0.3.26 ]; then
+            notes=(--notes "Linux and macOS CLI only; Linux agents. Windows packages omitted for v0.3.26 only. Rhiza v0.39.2 requires a fresh Local directory or new cluster with an unused archive prefix. No in-place or rolling upgrades or physical restores from prior releases. Preserve previous data and identity. See https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/rhiza-ha.md")
+          fi
           gh release create "$GITHUB_REF_NAME" release/* \
-            --verify-tag --draft --generate-notes --title "$GITHUB_REF_NAME" "${prerelease[@]}"
+            --verify-tag --draft --generate-notes --title "$GITHUB_REF_NAME" "${prerelease[@]}" "${notes[@]}"
           gh release view "$GITHUB_REF_NAME" --json assets,isDraft,isPrerelease,tagName > "$RUNNER_TEMP/release.json"
           expected='helm-chart-sha256.txt
           image-digest.txt
@@ -389,6 +408,9 @@ jobs:
           ternalctl-windows-amd64.zip
           ternalctl-windows-arm64.zip'
           actual=$(jq -r '.assets[].name' "$RUNNER_TEMP/release.json" | sort)
+          if [ "$GITHUB_REF_NAME" = v0.3.26 ]; then
+            expected=$(printf '%s\n' "$expected" | grep -v '^ternalctl-windows-')
+          fi
           test "$actual" = "$expected"
           jq -e --arg tag "$GITHUB_REF_NAME" '.isDraft == true and .tagName == $tag' "$RUNNER_TEMP/release.json" >/dev/null
           gh release edit "$GITHUB_REF_NAME" --draft=false

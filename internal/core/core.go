@@ -286,7 +286,7 @@ func BuildProxyCommand(relayConfig *RelayConfig) (string, error) {
 }
 
 func buildProxyCommandWithRoutes(relayConfig *RelayConfig, directAddresses []string) (string, error) {
-	command := "pigeons fly --stdio %h"
+	command := "ternalctl transport-proxy %h"
 	return appendRouteArgs(command, relayConfig, directAddresses)
 }
 
@@ -321,8 +321,8 @@ func ValidateProxyCommand(value string) error {
 	}
 	parts := strings.Fields(proxy)
 	routeStart := -1
-	if len(parts) >= 4 && parts[0] == "pigeons" && parts[1] == "fly" && parts[2] == "--stdio" && parts[3] == "%h" {
-		routeStart = 4
+	if len(parts) >= 3 && parts[0] == "ternalctl" && parts[1] == "transport-proxy" && parts[2] == "%h" {
+		routeStart = 3
 	} else if len(parts) >= 4 && parts[0] == "ternalctl" && parts[1] == "proxy" && validHostReference(parts[2]) && parts[3] == "%h:%p" {
 		routeStart = 4
 	}
@@ -353,6 +353,9 @@ func ValidateProxyInvocation(hostRef, endpointPort string, routeArgs []string) e
 }
 
 func validateRouteArgs(parts []string) error {
+	if len(parts) == 0 {
+		return ErrMissingRoute
+	}
 	for i := 0; i < len(parts); i++ {
 		flag := parts[i]
 		if i+1 >= len(parts) {

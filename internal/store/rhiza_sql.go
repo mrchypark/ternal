@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/mrchypark/rhiza"
+	"github.com/mrchypark/rhiza/pkg/managedruntime"
 )
 
 // memberCredential is one entry of TERNAL_DATA_CLUSTER_MEMBERS as Ternal
@@ -31,8 +32,18 @@ type memberCredential struct {
 // established its anchored pair on this node.
 var errTrustUnsettled = errors.New("trust anchor is not settled")
 
+// The explicitly configured SDK (used by local preflight and fixtures) and
+// the operator-owned app have the same SQL and request-status contracts.
+type sqlEngine interface {
+	Close() error
+	Migrate(context.Context, []rhiza.Migration) error
+	Execute(context.Context, rhiza.ExecuteRequest) (rhiza.ExecuteResponse, error)
+	Query(context.Context, rhiza.QueryRequest) (rhiza.QueryResponse, error)
+	RequestStatus(context.Context, rhiza.RequestStatusRequest) (rhiza.RequestStatusResponse, error)
+}
+
 type rhizaSQL struct {
-	db *rhiza.DB
+	db sqlEngine
 	// trust is published once settlement has established the anchored pair on
 	// this node.  Every request reads it and background settlement writes it
 	// while requests are already being served, so it is an atomic pointer.
@@ -85,7 +96,13 @@ func openRhiza(ctx context.Context, config rhiza.Config) (*rhizaSQL, error) {
 func (d *rhizaSQL) Close() error { return d.db.Close() }
 
 func (d *rhizaSQL) WaitReady(ctx context.Context) error {
-	return waitUntilReadable(ctx, d.db.Ready, func(ctx context.Context) error {
+	ready := func() bool {
+		if app, ok := d.db.(managedruntime.App); ok {
+			return app.Ready(ctx) == nil
+		}
+		return d.db.(*rhiza.DB).Ready()
+	}
+	return waitUntilReadable(ctx, ready, func(ctx context.Context) error {
 		_, err := d.db.Query(ctx, rhiza.QueryRequest{SQL: "SELECT 1", Consistency: rhiza.ConsistencyLinearizable})
 		return err
 	})
@@ -559,8 +576,11 @@ func rhizaConfigFromEnv(dataDir string) (rhiza.Config, error) {
 	} else if len(members) != 0 || expectedMemberIDs != "" {
 		return rhiza.Config{}, fmt.Errorf("HA member configuration requires TERNAL_DATA_MULTI_NODE=1")
 	}
-	if multiNode != "1" && requireTrustAnchor() && os.Getenv("TERNAL_OBJECT_STORE_DURABILITY") != "before-ack" {
-		return rhiza.Config{}, fmt.Errorf("standalone object-store mode requires explicit before-ack durability")
+	// A quorum can survive a single voter failure, but it cannot replace the
+	// archive after all ephemeral data directories are lost. In either voter
+	// topology, let Rhiza gate acknowledgements on archive persistence.
+	if requireTrustAnchor() && os.Getenv("TERNAL_OBJECT_STORE_DURABILITY") != string(rhiza.ObjectStoreDurabilityBeforeAck) {
+		return rhiza.Config{}, fmt.Errorf("object-store mode requires explicit before-ack durability")
 	}
 	clusterID := envOr("TERNAL_DATA_CLUSTER_ID", "ternal")
 	nodeID := envOr("TERNAL_DATA_NODE_ID", "node-1")

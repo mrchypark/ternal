@@ -1,5 +1,9 @@
 # Verification
 
+The latest isolated transport results and remaining gates are recorded in
+[`pigeons-integration-verification.md`](pigeons-integration-verification.md).
+That evidence does not replace the repository checks or environment-bound checks below.
+
 ## Deterministic repository checks
 
 Run `./scripts/run-all-tests.sh`. It verifies:
@@ -23,8 +27,10 @@ Run `./scripts/run-all-tests.sh`. It verifies:
 ## Verification that remains environment-bound
 
 Windows functional qualification is deferred by user decision. Windows release
-packaging does not run the upstream pigeons test suite. Both Windows ZIPs remain
-required, with pinned source/lock checks, locked release builds, PE architecture
+packaging does not run the upstream pigeons test suite. [v0.3.26 only](releasing.md)
+omits both Windows ZIPs; its CLI targets are Linux and macOS on amd64 and arm64.
+For other releases both Windows ZIPs remain required, with pinned source/lock
+checks, locked release builds, PE architecture
 validation, reproducible archives and checksums. The bundled README discloses
 the unqualified runtime status. Linux/macOS upstream tests remain mandatory.
 Restore Windows test execution when Windows functional qualification resumes;

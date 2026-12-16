@@ -24,12 +24,11 @@ fixture() {
 	printf '%s\n' '#!/bin/sh' "mode=$mode" 'case "$1" in' \
 		'whoami) [ "$mode" != accept-session ] || exit 0; echo "not logged in" >&2; exit 1 ;;' \
 		'known-host-key) if [ "$2" != "$4" ]; then echo "fingerprint mismatch" >&2; exit 1; fi; printf "* %s %s\n" "$5" "$6" ;;' \
+		'transport-identity) [ "$2" = --key-dir ] || exit 2; if [ "$mode" = unstable ] && [ -e "$3/identity" ]; then printf "%064d\n" 2; exit 0; fi; mkdir -p "$3"; printf private-fixture >"$3/identity"; printf "%064d\n" 1 ;;' \
 		'*) exit 2 ;;' 'esac' >"$cli/ternalctl"
 	# shellcheck disable=SC2016
 	printf '%s\n' '#!/bin/sh' "mode=$mode" \
-		'[ "$1" = endpoint-id ] && [ "$2" = --key-dir ] || exit 2' \
-		'if [ "$mode" = unstable ] && [ -e "$3/identity" ]; then printf "%064d\n" 2; exit 0; fi' \
-		'mkdir -p "$3"; printf private-fixture >"$3/identity"; printf "%064d\n" 1' >"$cli/pigeons"
+		'case "$1" in fly) [ "$2" = --help ] && printf "transport help\n" ;; check-identity) [ "$2" = --key-dir ] && [ "$4" = --expected-id ] && printf "%s\n" "$5" ;; *) exit 2 ;; esac' >"$cli/pigeons"
 	cp "$cli/pigeons" "$agent/pigeons"
 	# shellcheck disable=SC2016
 	printf '%s\n' '#!/bin/sh' "mode=$mode" \

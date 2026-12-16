@@ -201,6 +201,7 @@ func TestUnauthorizedControlPlaneResponseIsFatal(t *testing.T) {
 
 func TestSupervisorStopsTransportWhenDeviceIsRevoked(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
 	ready := filepath.Join(dir, "pigeons-ready")
 	t.Setenv("PIGEONS_READY", ready)
 	heartbeats := make(chan string, 4)
@@ -236,8 +237,10 @@ func TestSupervisorStopsTransportWhenDeviceIsRevoked(t *testing.T) {
 
 	pigeons := filepath.Join(dir, "pigeons")
 	interrupted := filepath.Join(dir, "pigeons-interrupted")
+	argsPath := filepath.Join(dir, "pigeons-args")
 	t.Setenv("PIGEONS_INTERRUPTED", interrupted)
-	script := "#!/bin/sh\nif [ \"$1\" = \"endpoint-id\" ]; then printf '%s\\n' '" + strings.Repeat("a", 64) + "'; exit 0; fi\ntrap 'printf interrupted > \"$PIGEONS_INTERRUPTED\"; exit 0' INT\nprintf ready > \"$PIGEONS_READY\"\nwhile :; do sleep 1; done\n"
+	t.Setenv("PIGEONS_ARGS", argsPath)
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$PIGEONS_ARGS\"\ntrap 'printf interrupted > \"$PIGEONS_INTERRUPTED\"; exit 0' INT\nprintf ready > \"$PIGEONS_READY\"\nwhile :; do sleep 1; done\n"
 	if err := os.WriteFile(pigeons, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -262,6 +265,21 @@ func TestSupervisorStopsTransportWhenDeviceIsRevoked(t *testing.T) {
 	}
 	if _, err := os.Stat(interrupted); err != nil {
 		t.Fatalf("revoked supervisor did not deliver SIGINT to pigeons: %v", err)
+	}
+	args, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := roostEndpointID(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDir, err := roostKeyDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(args), "--key-dir\n"+keyDir+"\n--expected-id\n"+id+"\n") {
+		t.Fatalf("transport did not receive persistent public identity and key directory: %q", args)
 	}
 	var status runtimeStatus
 	data, err := os.ReadFile(cfg.StatusFile)
@@ -353,6 +371,7 @@ func TestSyncAuthorizedKeysRejectsOversizedSnapshot(t *testing.T) {
 	t.Cleanup(server.Close)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "authorized_keys")
+	t.Setenv("HOME", t.TempDir())
 	pigeons := filepath.Join(dir, "pigeons")
 	if err := os.WriteFile(pigeons, []byte("#!/bin/sh\nprintf '%s\\n' '"+strings.Repeat("a", 64)+"'\n"), 0700); err != nil {
 		t.Fatal(err)
@@ -408,48 +427,19 @@ func TestEnsureUserOwnedIsNoopUnprivileged(t *testing.T) {
 	}
 }
 
-func TestRoostEndpointIDHasDeadlineAndCache(t *testing.T) {
+func TestRoostEndpointIDIsPersistent(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("fake pigeons uses the repository's POSIX shell test convention")
+		t.Skip("Windows identity ACL verification is not implemented")
 	}
-	dir := t.TempDir()
-	calls := filepath.Join(dir, "calls")
-	fast := filepath.Join(dir, "fast-pigeons")
-	fastScript := "#!/bin/sh\necho x >> \"" + calls + "\"\nprintf '%s\\n' '" + strings.Repeat("c", 64) + "'\n"
-	if err := os.WriteFile(fast, []byte(fastScript), 0700); err != nil {
-		t.Fatal(err)
-	}
-	// The happy path runs under the production deadline: a loaded machine can
-	// push a shell spawn past a short test deadline.
-	cfg := config{Pigeons: fast}
+	t.Setenv("HOME", t.TempDir())
+	cfg := config{Pigeons: filepath.Join(t.TempDir(), "transport")}
 	first, err := roostEndpointID(cfg)
-	if err != nil || first != strings.Repeat("c", 64) {
+	if err != nil || len(first) != 64 {
 		t.Fatalf("endpoint = %q, err=%v", first, err)
 	}
-	before, _ := os.ReadFile(calls)
-	if _, err := roostEndpointID(cfg); err != nil {
-		t.Fatal(err)
-	}
-	after, _ := os.ReadFile(calls)
-	if len(after) != len(before) {
-		t.Fatal("immutable endpoint identity was re-executed instead of cached")
-	}
-	// Only the hung helper gets the short deadline, so the unbounded case is
-	// still proven without waiting out the production timeout.
-	oldTimeout := endpointIDTimeout
-	endpointIDTimeout = 3 * time.Second
-	t.Cleanup(func() { endpointIDTimeout = oldTimeout })
-	slow := filepath.Join(dir, "pigeons")
-	script := "#!/bin/sh\necho x >> \"" + calls + "\"\nexec sleep 10\n"
-	if err := os.WriteFile(slow, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	if _, err := roostEndpointID(config{Pigeons: slow}); err == nil {
-		t.Fatal("hung endpoint-id helper was not bounded")
-	}
-	if took := time.Since(start); took > 10*time.Second {
-		t.Fatalf("endpoint-id took %v without deadline", took)
+	second, err := roostEndpointID(config{Pigeons: cfg.Pigeons + "-restart"})
+	if err != nil || second != first {
+		t.Fatalf("reloaded endpoint=%q err=%v", second, err)
 	}
 }
 

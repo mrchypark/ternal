@@ -1,0 +1,86 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: kiri-relay
+  namespace: ternal-kiri-chaos-20261203
+  labels:
+    ternal.dev/run-id: kiri-chaos-20261203
+    ternal.dev/role: relay
+spec:
+  type: ClusterIP
+  selector:
+    ternal.dev/run-id: kiri-chaos-20261203
+    ternal.dev/role: relay
+  ports:
+    - name: relay-http
+      protocol: TCP
+      port: 3340
+      targetPort: 3340
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kiri-chaos-app-network-fence
+  namespace: ternal-kiri-chaos-20261203
+  labels:
+    ternal.dev/run-id: kiri-chaos-20261203
+spec:
+  podSelector:
+    matchLabels:
+      ternal.dev/run-id: kiri-chaos-20261203
+      ternal.dev/role: app
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              ternal.dev/run-id: kiri-chaos-20261203
+              ternal.dev/role: relay
+      ports:
+        - protocol: TCP
+          port: 24382
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              ternal.dev/run-id: kiri-chaos-20261203
+              ternal.dev/role: relay
+      ports:
+        - protocol: TCP
+          port: 3340
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kiri-chaos-relay-network-fence
+  namespace: ternal-kiri-chaos-20261203
+  labels:
+    ternal.dev/run-id: kiri-chaos-20261203
+spec:
+  podSelector:
+    matchLabels:
+      ternal.dev/run-id: kiri-chaos-20261203
+      ternal.dev/role: relay
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              ternal.dev/run-id: kiri-chaos-20261203
+              ternal.dev/role: app
+      ports:
+        - protocol: TCP
+          port: 3340
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              ternal.dev/run-id: kiri-chaos-20261203
+              ternal.dev/role: app
+      ports:
+        - protocol: TCP
+          port: 24382

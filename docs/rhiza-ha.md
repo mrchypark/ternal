@@ -2,25 +2,42 @@
 
 ## Supported runtime
 
-Ternal uses Rhiza v0.27.4 and Go 1.27.4. `data.mode=ha` runs exactly three
-embedded voters with `emptyDir` and a shared object store. It does not create a
-PVC. `before-ack` is required, so a successful write acknowledgement depends
-on archive persistence.
+Ternal uses Rhiza v0.39.2 and Go 1.27.5. The application opens Rhiza in
+process via `managedruntime.OpenAppFromEnvironment`. The chart selects
+direct startup for one voter, or `data.mode=ha` for three voters. In HA,
+`operator.enabled=true` selects the official managed Deployment and
+`operator.enabled=false` selects a direct StatefulSet. Both use `emptyDir`
+and shared object storage without a PVC. Require `before-ack` so write
+acknowledgements depend on archive persistence.
 
 Losing a Pod loses its WAL and voter identity. A container restart that retains
-`/data` is different from a replacement Pod. `OnDelete` is not fencing or
-recovery: externally fence the previous writer, preserve the authoritative
-bucket and trust anchor, then use a separately qualified recovery procedure.
+its data directory is different from a replacement Pod. The direct StatefulSet's
+`OnDelete` is not fencing or recovery. Ordinary managed mode can repair one
+voter at a time under a surviving quorum. GuardOnly uses fixed membership
+instead. A new Pod alone is not a voter.
 
 Ternal does not provide an in-place upgrade, mixed-version quorum, automatic
 archive adoption, or downgrade path. Preserve the existing DataDir, archive,
 and identity; use a new greenfield namespace for a new installation.
+The [v0.39.2 storage format](https://github.com/mrchypark/rhiza/releases/tag/v0.39.2)
+requires a fresh Local directory or new cluster and unused archive prefix.
+No rolling upgrade or physical restore of previous-release data is supported.
 
-Rhiza SQL execution policy 7 is the supported physical-state boundary. State
+Direct Rhiza SQL uses policy 7. Managed SQL uses policy 9 and the
+`rhiza-managed-request-append-only/v1` protocol. Never point the managed
+profile at the direct cluster's archive or copy its WAL into a new Pod. State
 from older policies, an unknown policy marker, or an incomplete history remains
 rejected; do not stamp it with new metadata. Export application data through a
 verified old runtime, then import it into a fresh cluster if migration is
 required.
+
+SQL policy 7 is not a native catalog version. Ternal's ordinary SQL-only SDK
+path also opens the LatticeDB backing catalog. Rhiza v0.39.2 uses LatticeDB Go
+v0.17.0. Its new native catalogs are rejected by the upstream v0.16.1 runtime.
+This does not establish SQL-row corruption or the exact rewrite point
+of an existing Ternal DataDir. Qualification must use a fresh DataDir and new
+object-store prefix, not implicitly convert user state. Restarting an older
+binary against new-SDK-written state is not a supported rollback.
 
 The embedded SDK path supports S3, GCS, and Azure Blob configuration. Local
 provider contract tests do not prove production cloud IAM, abrupt power-loss
@@ -32,21 +49,253 @@ Account are admission boundaries; do not reuse the API or historical Operator
 ServiceAccount. Preserve the trust lifecycle evidence during rollback or
 recovery. Unknown holder, trust, or archive continuity is a stop condition.
 
-## Operator is unavailable
+## Managed HA admission prerequisites
 
-Rhiza v0.27.4 provides a managed v1alpha2 Operator contract, but this chart
-does not render that contract. The historical v0.20-era Operator path is not
-qualified with the embedded v0.27.4 SDK, so `operator.enabled=true` fails at render time.
-This is a fail-closed qualification boundary, not a claim that every legacy
-handler call is broken. The legacy image pin remains inert chart data.
+The [base trustguard](../deploy/security/render_trustguard.py) still requires
+zero init containers on non-Local API workloads. **Do not apply that base
+alone to a managed host.** For a fresh, dedicated namespace, the opt-in
+[managed overlay](../deploy/security/render-managed-trustguard.sh) accepts
+the v0.39.2 Operator's ordered `rhiza-prepare-identity` and
+`rhiza-await-bootstrap-plan` pair on `rhiza-managed-host`. It pins their
+image, invocation, identity inputs and mounts, including the replacement
+writer's extra pin verification argument. It also validates the application
+configuration and creator/owner chain. The Local initializer exception is
+unrelated. Do not disable admission, omit the anchor, mislabel the workload
+as Local, or grant broad ConfigMap permissions.
 
-Ternal Operator observation, generation recovery, fencing, learner replacement,
-and `automaticRecovery` are not supported in this release. An integration needs
-new v1alpha2 resources, RBAC, trust-anchor semantics, and dedicated
-qualification before this guard can be removed. Do not apply the former v0.20
-CRDs or image to bypass it.
+The official host Role alone does not grant access to the Ternal anchor.
+The minimum *additional* namespaced Role rule for the host, bound to
+`rhiza-managed-host` in the same isolated namespace, is:
 
-The ordinary HA SDK deployment remains available with `operator.enabled=false`:
+```yaml
+apiGroups: [""]
+resources: ["configmaps"]
+resourceNames: ["ternal-trust-floor"]
+verbs: ["get", "update"]
+```
+
+This rule alone is **not** a complete deployment procedure. The external
+guard must also enforce the named anchor's transition policy, approved
+Ternal digest and direct anchor binding. Before rollout, qualify a dedicated
+managed admission path pinning both official init containers, their image
+digest, order, commands, identity inputs and mounts; reject arbitrary
+workloads using the host account. Test the real controller-generated
+Deployment, ReplicaSet and Pod as well as invalid variants. Restrict access
+to this namespace, the CR and runtime profile: the controller and init
+containers participate in the trust boundary. Do not reuse the managed
+host account for another application.
+
+### Authority boundary before enabling managed admission
+
+The [official host template](https://github.com/mrchypark/rhiza/blob/v0.39.2/pkg/operator/bootstrap_members_v1alpha2.go)
+sets `automountServiceAccountToken: true` for the **Pod**, not only for
+`ternal-api`. The two initializers run under that same principal. Adding
+the Role above grants both initializers the same anchor write authority as
+the application. Kubernetes RBAC cannot distinguish the containers using
+that credential. Pinning initializer names or allowing any Pod with a
+`RhizaCluster` owner reference is insufficient.
+
+The official [operator role](https://github.com/mrchypark/rhiza/blob/v0.39.2/deploy/helm/rhiza-operator/templates/rbac.yaml)
+can both mutate Deployments and create/delete Secrets. Use a dedicated
+operator account and namespace. Restrict access to that account, including
+impersonation, token issuance, exec and arbitrary workload creation; protect
+the namespace labels and admission policies. Verify the controller identities
+for each link of the chain. This profile expects separate Kubernetes
+`deployment-controller` and `replicaset-controller` service accounts in
+`kube-system`; a shared controller identity is not equivalent. If the initializer processes
+must not have anchor write authority, use a separately authenticated anchor
+service or a host contract with process-specific credentials; an exception
+to the existing init-container rule cannot provide that isolation.
+
+The following is a **render-only** configuration example, not authorization
+to deploy. Set `image.digest` separately to an approved Ternal digest:
+
+```yaml
+serviceAccountName: rhiza-managed-host
+operator:
+  enabled: true
+  guardOnly: true
+  automaticRecovery: "A"
+  runtimeProfileSecret: ternal-profile
+secrets:
+  existingSecret: ternal-app
+data:
+  mode: ha
+  clusterID: ternal-ha
+  trustAnchorConfigMap: ternal-trust-floor
+  ha:
+    peerPort: 9090
+  objectStore:
+    provider: s3
+    endpoint: store.example.invalid:9000
+    bucket: dedicated-ternal-bucket
+    prefix: managed/ternal-ha
+    durability: before-ack
+```
+
+Use the same `managed/ternal-ha` root in the external guard's storage
+binding and in `runtime.json` as `Storage.objstore_prefix`. The managed
+chart defaults to `managed/<clusterID>`, unlike the direct chart's
+`clusters/<clusterID>`. Rhiza reserves the path component `clusters` and
+appends its own UID, generation and assignment below the installation root.
+Do not supply a previously derived physical path.
+
+## GuardOnly inputs for isolated testing after admission qualification
+
+This is not a validated production deployment. The example uses release
+`ternal` and logical ID `ternal-ha`. Set the writer digest to a real build
+of this Ternal revision; use the same repository and digest in Helm and the
+private profile. Set `affinity: {}` only in an isolated single-node lab:
+three co-located voters do not exercise physical host loss.
+
+Create an immutable Secret named `ternal-profile` with a single
+`runtime.json` key following the [guarded embedded contract](https://github.com/mrchypark/rhiza/blob/v0.39.2/docs/guarded-before-ack-recovery.md).
+Use these non-secret fields plus the matching private storage parameters:
+
+```json
+{
+  "EmbeddedRuntime": true,
+  "InitImage": "ghcr.io/mrchypark/rhiza-operator@sha256:5b71e9e9fd00ef0613fa601436403c3ebfc5ee65267bdda3b40b4892f3909be8",
+  "ProfileSecretName": "ternal-profile", "PeerPort": 9090,
+  "ApplicationProtocol": "rhiza-managed-request-append-only/v1",
+  "EvidenceFormat": "rhiza-managed-request-append-only/v1",
+  "GuardOnly": {
+    "Version": "before-ack-guard-v1",
+    "WriterImage": "ghcr.io/mrchypark/ternal@sha256:<application-digest>",
+    "Service": "ternal",
+    "Policy": {"failureGraceSeconds":60,"cooldownSeconds":600,"maxRecoveriesPerDay":1}
+  }
+}
+```
+
+Add `Storage` with `enable_reconfiguration:true`, a random dedicated
+`admin_token` (at least 32 printable non-space bytes, distinct from Ternal
+credentials), `objstore_durability:"before-ack"`, the provider, region,
+endpoint, bucket, prefix, and isolated credentials. Verify conditional HEAD
+support. Do not set `GuardOnly.SQLSecret`, expose the token in values, or
+inject generation variables. Connected Helm installations check the Secret;
+offline rendering alone cannot verify Secret immutability or contents.
+
+### Generate and install the managed guard first
+
+Use a private workspace (mode 0700, `umask 077`). Prepare the official
+Operator/RBAC and profile Secret in the dedicated namespace, but **do not
+create the source RhizaCluster yet**. Use the reviewed chart values and
+controller identity, not a template supplied by the installing workload.
+Prepare these JSON files privately:
+
+- `base.json`: the base renderer's HA List, with `--data-mode ha`,
+  `--service-account rhiza-managed-host`, a distinct recovery service
+  account, the matching anchor, cluster and storage binding, and the single
+  approved application digest. Never reapply a bootstrap anchor after use.
+- `cluster.json`: the single offline Helm `RhizaCluster` (not a List)
+  rendered from the exact approved install values.
+- `profile.json`: the immutable Secret fetched from the installation
+  namespace, with the base64-encoded `data["runtime.json"]`. Never print
+  it, commit it, or include it in logs or CI artifacts.
+
+```sh
+sh deploy/security/render-managed-trustguard.sh \
+  base.json cluster.json profile.json "$operator_service_account" "$installer_username" \
+  > managed.json
+```
+
+Run the renderer from a checkout with the Go toolchain from `go.mod` and
+`jq`. Its [helper](../scripts/managed-contract-src/main.go) uses the pinned
+Rhiza SDK to decode the private profile and derive the source and recovery
+Pod contracts before producing CEL. A substituted SDK or invalid profile stops
+rendering. The SDK owns bootstrap arguments and identity injection; Ternal
+still enforces image provenance, admission and rollback-resistant authorization.
+
+Use the unqualified same-namespace Operator SA name `rhiza-operator` and
+the exact authenticated Kubernetes username creating the source CR. The
+launcher includes the [controller overlay](../deploy/security/managed-controller.jq)
+automatically. Install and verify the pinned official `rhiza-operator`
+Deployment **before** applying these policies: the overlay freezes this
+Deployment, constrains its controller-created children, and blocks external
+scaling of guarded workloads. Never install just one of the two filters.
+Inspect the
+generated policies, install the guarded List **instead of** the base and
+verify every binding is active, without CEL errors, before installing the
+approved CR. Test rejection of lookalike Pods with copied labels and owner
+references and of unauthorized profile changes. The managed overlay
+protects the already installed profile against replacement and restricts
+source and recovery CR creation. Do not use Helm upgrades or uninstall to
+replace this protected state. For disposable lab cleanup, first isolate the
+namespace and stop its writers; remove only the test-specific protections
+before deleting the protected resources. Remove all private input files.
+
+Apply the [additional GuardOnly RBAC](https://github.com/mrchypark/rhiza/blob/v0.39.2/deploy/operator/guard-only-rbac.yaml)
+only after review. Bind the actual dedicated namespace and Service, omit
+reference SQL credential access and review controller TokenRequest privileges.
+Keep the official controller label `app.kubernetes.io/name=rhiza-operator`.
+Enforce ingress policy and protect labels from spoofing. The authenticated
+probe shares port 3000 with readiness; protect in-cluster traffic since
+the operator transmits a bearer over HTTP. The default guarded policy allows
+only this namespace's operator on 3000. For application clients, first qualify
+a trusted L7 proxy that refuses `/recovery/probe` and normalized aliases,
+then opt in at initial install with `operator.trustedGuardProxy=true` and
+label only that same-namespace proxy `ternal.dev/guard-proxy=ternal`. A
+NetworkPolicy alone does not filter HTTP paths. Public Gateway and bundled
+relay routing are rejected for this profile.
+
+After the three original voters are Ready, render the independent Service
+from the source CR's live UID, review it and create it **once**:
+
+```sh
+kubectl -n "$ns" get rhizacluster ternal -o json |
+  sh deploy/vind/render-guard-service.sh "$ns" ternal
+```
+
+Use `kubectl create` for the reviewed Service, never Helm reconciliation or
+`apply` over a live selector. Verify the operator's
+`rhiza.mrchypark.dev/embedded-guard-armed` annotation for automatic A/B
+modes before testing quorum loss. Do not manufacture that annotation.
+Confirm the same Service UID switches to a new cluster UID only after the
+old HEAD is sealed, authenticated target probes pass, and the certified cut
+is applied. Check acknowledged application records, failed old-writer
+mutations and a new write. No scaling, ordinary Pod replacement, PVC or
+automatic recovery chaining. Sustained operator isolation can trigger
+recovery even with a healthy writer quorum.
+
+## Managed HA installation after guard qualification
+
+For a new, isolated namespace, install the [official v0.39.2 Operator
+chart](https://github.com/mrchypark/rhiza/tree/v0.39.2/deploy/helm/rhiza-operator)
+once, including the v1alpha2 CRDs, namespaced RBAC and controller. Do not
+install the historical Ternal controller, or manage the same resources through
+both Helm and Kustomize. Use the matching v0.39.2 Operator and init images
+pinned to the index digest shown above. Review the v0.39.2 CRDs separately:
+Helm does not upgrade existing CRDs. Do not mutate shared schemas for tests.
+
+1. Prepare a private runtime profile Secret in that namespace following the
+   [Operator guide](https://github.com/mrchypark/rhiza/blob/v0.39.2/docs/operator-guide-ko.md).
+   Its `runtime.json` must set `EmbeddedRuntime: true`, the matching protocol
+   and evidence format, an isolated archive with before-ack durability, and
+   the correct profile Secret name. Keep credentials out of chart values.
+2. Configure a fresh Ternal release with `data.mode=ha`, `operator.enabled=true`
+   and `operator.runtimeProfileSecret` pointing at that Secret. This is a
+   separate binding from `secrets.existingSecret` for the application. Set
+   `serviceAccountName=rhiza-managed-host`, bind its access to the named
+   Ternal trust ConfigMap, pin `image.digest`, and match `data.ha.peerPort`
+   to the profile. Leave `image.pullSecrets` empty and keep `anchor.enabled`
+   false. Outside GuardOnly set `operator.automaticRecovery` to `"OFF"`.
+   Review the generated `RhizaCluster`
+   and verify the profile matches storage, cluster and trust settings.
+3. Confirm the controller has initialized the cluster, the three Pods have
+   completed identity handoff, and all three report ready. Verify a Ternal
+   write and read through the Service. A rendered CR, a ready controller
+   or successful profile creation is not evidence of application readiness.
+
+Outside GuardOnly the official [embedded runtime](https://github.com/mrchypark/rhiza/blob/v0.39.2/docs/embedded-operator.md)
+owns bootstrap, membership and learner repair. A managed Pod loss with quorum
+should be validated by checking the replacement's new identity, completed
+catch-up and promotion, then reading prior writes and committing new ones.
+Do not manufacture replacement identities or rewrite membership in Ternal.
+
+## Direct HA
+
+For a separate direct-mode deployment with `operator.enabled=false`:
 
     helm template ternal deploy/helm/ternal \
       --namespace ternal \
@@ -58,6 +307,29 @@ The ordinary HA SDK deployment remains available with `operator.enabled=false`:
       --set-string data.trustAnchorConfigMap=ternal-trust \
       --set-string serviceAccountName=ternal-runtime \
       --set-string secrets.existingSecret=ternal-secrets
+
+## What a restore requires
+
+Keep the Rhiza object-store provider, endpoint, bucket/container, prefix,
+cluster ID, and trust-anchor binding unchanged across recovery. Preserve
+application credentials and encryption keys separately. An empty data volume
+is not permission to initialize a different cluster over the same archive.
+
+* Durable standalone: fence the old writer first. Reopen the same archive
+  with an empty DataDir and the existing anchor. Rhiza checks the checkpoint
+  and replays the archived history. Verify readiness and previously committed
+  records before resuming traffic.
+* GuardOnly HA: use the qualified independent Service and guarded transition
+  above. Do not initialize substitute voters or copy another generation's WAL.
+* Other HA: a quorum and an archive protect against different failures. Without
+  quorum, stop writes and fence old writers. Preserve the archive, trust
+  anchor and cluster metadata for a separately qualified recovery.
+  Creating a `RhizaRecovery` object does not
+  execute that recovery. Do not delete surviving voters, switch modes or
+  scale replicas to force a cold start.
+
+The Ternal provider contract exercises graceful reopen and empty-cache
+restore with the embedded SDK, not simultaneous loss of three voters.
 
 ## Local and durable standalone boundary
 

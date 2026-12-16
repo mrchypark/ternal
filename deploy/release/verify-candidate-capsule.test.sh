@@ -70,4 +70,39 @@ jq '.archives["ternalctl-windows-arm64.zip"] = "deadbeef"' \
 mv "$work/stale.json" "$work/stale-provenance/candidate-provenance.json"
 expect_rejected 'provenance digest drift' "$work/stale-provenance" "$sha" "$run" "$owner"
 
+sh "$verify" "$work/valid" "$sha" "$run" "$owner" v0.3.27 >/dev/null
+expect_rejected 'unexpected Windows assets for v0.3.26' "$work/valid" "$sha" "$run" "$owner" v0.3.26
+names=$(printf '%s\n' "$names" | grep -v '^ternalctl-windows-')
+make_capsule "$work/unix"
+sh "$verify" "$work/unix" "$sha" "$run" "$owner" v0.3.26 >/dev/null
+for tag in v0.3.25 v0.3.26-rc.1 v0.3.27; do
+	expect_rejected "missing Windows archives for $tag" "$work/unix" "$sha" "$run" "$owner" "$tag"
+done
+expect_rejected 'missing Windows without explicit tag' "$work/unix" "$sha" "$run" "$owner"
+printf 'x' >>"$work/unix/ternalctl-macos-arm64.tar.gz"
+expect_rejected 'tampered Unix archive' "$work/unix" "$sha" "$run" "$owner" v0.3.26
+# The tag job must enforce the same inventory before publishing the image
+# and when copying the qualified capsule into the final release.
+workflow=$repo/.github/workflows/release.yml
+awk '
+	/sh deploy\/release\/verify-candidate-capsule.sh/ {
+		if (getline <= 0 || $NF != "\"$GITHUB_REF_NAME\"") exit 1
+		verified++
+	}
+	/Build and push candidate image/ { if (verified != 1) exit 1 }
+	/expected=.*grep -v/ {
+		if (prev != "if [ \"$GITHUB_REF_NAME\" = v0.3.26 ]; then") exit 1
+		filtered++
+	}
+	{ sub(/^ +/, ""); prev=$0 }
+	END { if (verified != 2 || filtered != 2) exit 1 }
+' "$workflow" || { echo 'tag must enforce the one-release archive exception twice' >&2; exit 1; }
+candidate=$repo/.github/workflows/release-candidate.yaml
+native=$repo/.github/workflows/native-release-assets.yml
+grep -Fxq "      unix_only: \${{ inputs.release_tag == 'v0.3.26' }}" "$candidate"
+grep -Fxq '          RELEASE_TAG: ${{ inputs.release_tag }}' "$candidate"
+grep -Fxq '          if [ "$RELEASE_TAG" = v0.3.26 ]; then' "$candidate"
+[ "$(grep -Fxc "        if: inputs.release_tag != 'v0.3.26'" "$candidate")" -eq 2 ]
+grep -Fq 'map(select(.family == "unix" or ($unix | not)))' "$native"
+grep -Fq 'include: ${{ fromJSON(needs.plan.outputs.platforms) }}' "$native"
 echo 'candidate capsule verifier PASS'

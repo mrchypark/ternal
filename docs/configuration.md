@@ -130,16 +130,27 @@ The Helm chart exposes three explicit storage modes:
   anti-affinity, a two-voter disruption budget, and `OnDelete` updates.
 
 Durable standalone sets `data.requireObjectStore=true`. Local and HA imply that setting.
+For a **new** cluster, choose the voter topology with `data.mode`:
+
+| Mode | Workload | Recovery with an empty data directory |
+| --- | --- | --- |
+| `standalone` + object store | Deployment, 1 replica, Recreate | Fence the old writer first. Rhiza opens the certified archive using the same cluster ID, bucket and prefix. |
+| `ha` | StatefulSet, 3 voters, OnDelete | Fence lost members. Use Rhiza member replacement with quorum or whole-generation recovery without quorum. |
+
+Both use Rhiza's own before-ack storage and checkpoint machinery. Neither
+needs a PVC, a file-copy sidecar or an application restore job. The chart
+pins public storage, mode and trust settings directly in voter containers,
+so stale runtime Secret values cannot redirect those settings. A healthy
+archive alone does not authorize another writer or recover a lost trust anchor.
+
 Use `deploy/helm/ternal/values-single-node.yaml` for the supported durable
 standalone profile: `data.singleNode.enabled=true`, exactly one replica,
 BeforeAck, an immutable image digest, an external runtime Secret, no PVC and
 no Operator or recovery-anchor Deployment. The default values remain unchanged.
-This profile directly pins public ConfigMap values, storage routing, trust
-binding, mode and disabled Operator listener in the workload env, so stale
-runtime Secret entries cannot change them. Credentials remain only in the
+Credentials remain only in the
 external Secret. Provision the external guard with `--data-mode=standalone
---standalone-workload-name=<Helm-release-name>`; the named StatefulSet and
-its scale subresource allow zero or one replica. This is not fencing and does
+--standalone-workload-name=<Helm-release-name>`. Limit the Deployment and
+its scale subresource to zero or one replica. This is not fencing and does
 not prevent another controller or namespace from using the same archive.
 Normal standalone omits `--anchor-service-account` and renders no recovery
 RBAC. Supplying that existing argument explicitly enables a separate recovery
@@ -270,19 +281,20 @@ The regular Service sends API traffic only to ready voters. `/ready` performs a
 linearizable read, so an isolated voter remains alive but leaves Service
 endpoints when it cannot reach quorum.
 
-Do not implement an HA upgrade by deleting voter pods. With Rhiza 0.21, losing
+Do not implement an HA upgrade by deleting voter pods. Losing
 an `emptyDir` loses the local WAL and voter identity; the registered voter then
 fails closed with `ErrVoterStateLost`. A surviving quorum requires fencing the
 lost voter and replacing it with a fresh learner; lost quorum requires fenced
-whole-generation recovery. Follow [Rhiza recovery](https://github.com/mrchypark/rhiza/blob/v0.21.0/docs/recovery.md)
-before replacing pods. `OnDelete` prevents automatic replacement; it does not
+whole-generation recovery. Follow [Rhiza recovery](rhiza-ha.md)
+before replacing pods. `OnDelete` prevents rolling updates; it does not
 provide that recovery. A container restart within the same pod retains its
 `emptyDir` and is a different operation.
 
 The data mode, cluster ID, voter IDs, object-store location/prefix, schema
-version, and Secret name form one immutable data identity. Helm
-rejects an in-place change before scaling or replacing pods, and the StatefulSet
-selector provides a Kubernetes-level backstop. Create a new greenfield Helm
+version, and Secret name form one immutable data identity. With live cluster
+lookup, Helm rejects in-place changes even across workload kinds. Offline
+rendering cannot perform that check. The selector also prevents same-kind
+in-place changes at the Kubernetes API. Create a new greenfield Helm
 release with a new cluster ID and object-store prefix for standalone/HA
 conversion or other identity changes; never use `helm upgrade --force` to bypass
 this boundary. Voter IDs, peer tokens, and peer URLs are fixed for the lifetime

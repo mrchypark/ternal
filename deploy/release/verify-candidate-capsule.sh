@@ -3,11 +3,11 @@
 set -eu
 
 usage() {
-	echo "usage: $0 <candidate-dir> <commit-sha> <candidate-run-id> <owner/repo>" >&2
+	echo "usage: $0 <candidate-dir> <commit-sha> <candidate-run-id> <owner/repo> [release-tag]" >&2
 	exit 2
 }
 
-[ $# -eq 4 ] || usage
+[ $# -eq 4 ] || [ $# -eq 5 ] || usage
 candidate=$1
 sha=$2
 run_id=$3
@@ -42,9 +42,14 @@ ternal-agent-linux-arm64.tar.gz
 ternalctl-linux-amd64.tar.gz
 ternalctl-linux-arm64.tar.gz
 ternalctl-macos-amd64.tar.gz
-ternalctl-macos-arm64.tar.gz
+ternalctl-macos-arm64.tar.gz'
+count=6
+if [ "${5-}" != v0.3.26 ]; then
+	expected="$expected
 ternalctl-windows-amd64.zip
-ternalctl-windows-arm64.zip'
+ternalctl-windows-arm64.zip"
+	count=8
+fi
 
 [ -d "$candidate" ] || {
 	echo "candidate capsule is missing: $candidate" >&2
@@ -74,13 +79,13 @@ fi
 	exit 1
 }
 
-jq -e --arg sha "$sha" --arg run "$run_id" --arg repo "$repository" '
+jq -e --arg sha "$sha" --arg run "$run_id" --arg repo "$repository" --argjson count "$count" '
 	.schema == "ternal-go-release-candidate-v1"
 	and .source_commit == $sha
 	and .workflow_run_id == $run
 	and .repository == $repo
 	and .expected_image == ("ghcr.io/" + ($repo | ascii_downcase) + ":sha-" + $sha)
-	and (.archives | length) == 8
+	and (.archives | length) == $count
 ' "$provenance" >/dev/null || {
 	echo "candidate provenance does not describe a capsule built for this commit and run" >&2
 	exit 1

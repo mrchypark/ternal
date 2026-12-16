@@ -6,7 +6,8 @@ For a fresh one-node deployment use `values-single-node.yaml`, not
 `values-local.yaml`. It runs one embedded Rhiza voter (`Local:false`), with
 BeforeAck object storage authoritative and `/data/ternal` on disposable
 `emptyDir`. It is not HA, has no Operator, recovery-anchor Deployment, PVC or
-init container. The normal `/usr/local/bin/ternal-api` command opens the SDK,
+init container. Use explicit direct startup, not an Operator-managed cluster
+with its replica count reduced to one. The normal `/usr/local/bin/ternal-api` command opens the SDK,
 initializes a fresh archive or restores a compatible existing archive, then
 initializes Ternal and gates `/ready`. Do not run `local-restore` for this mode.
 True Local below is a separate opt-in seeded-archive contract.
@@ -54,8 +55,9 @@ The renderer still protects anchor deletion, monotonic transitions, approved
 API images and the direct trust binding, while denying recovery transitions.
 Only an explicitly configured recovery service uses the optional independent
 `--anchor-service-account`; it must never reuse the API ServiceAccount.
-The guard permits only zero or one replica for this exact StatefulSet and its
-scale subresource. The API account needs `get`/`update` only on the named anchor.
+Verify admission limits the named Deployment and its scale subresource to
+zero or one replica. A StatefulSet-only rule is not sufficient.
+The API account needs `get`/`update` only on the named anchor.
 Never reapply bootstrap trust output over an active anchor or restore that
 anchor from the bucket. Provision actual credentials/IAM separately.
 
@@ -82,7 +84,7 @@ Operational acceptance and recovery:
    require readiness and the prior write before resuming traffic. Never
    force-delete an unreachable writer until fencing is verified.
 
-`OnDelete` prevents automatic rolling updates; it does not stop StatefulSet
+`Recreate` avoids rolling overlap during Deployment updates; it does not stop
 replacement after Pod/node loss or prove the old writer is gone. A replica cap
 is not a lease or fencing and cannot block another controller/namespace using
 the archive. There is no automatic failover. Uncertain writer identity, trust
@@ -94,7 +96,7 @@ or actual Kubernetes admission execution. Those require their own evidence.
 ## True Local mode (seeded archive)
 
 Ternal's explicit `data.mode=local` / `TERNAL_DATA_LOCAL=1` path uses the
-published Rhiza v0.27.4 `Local:true` SDK. It has one writer, no voter listeners,
+published Rhiza v0.39.2 `Local:true` SDK. It has one writer, no voter listeners,
 no peer membership, and no Operator. The existing `standalone` mode still runs
 one embedded voter with `Local:false`; HA still runs three voters. None of
 their defaults change.
@@ -108,7 +110,7 @@ Local archive recovery-anchor service.
 ## Prerequisites and safety boundary
 
 Use a fresh dedicated DataDir, object-store prefix, cluster ID, and external
-trust anchor. Rhiza v0.21 changed the Local archive format for all providers;
+trust anchor. Ternal qualifies only fresh Rhiza v0.39.2 storage;
 there is no automatic migration, adoption, cleanup, or downgrade. Never point
 this configuration at a legacy archive or unknown nonempty directory.
 
@@ -202,7 +204,8 @@ staged files, restores the database and may write remote restore pins. The
 `local-preflight` command remains available as read-only inspection only.
 
 Main checks the receipt against the authoritative archive and trust binding
-before SDK startup, then independently calls `rhiza.Open(Local:true)` with
+before SDK startup, then independently calls `managedruntime.OpenAppFromEnvironment`
+in direct mode with `Local:true` and
 that same restored DataDir. **No staging files are adopted or passed to the SDK.**
 Main still verifies the archive binding and reconciles history; equal histories
 do not require a blind checkpoint redownload. Init success does not bypass
@@ -212,18 +215,48 @@ binding/configuration, not the old tip, snapshot, or prefix hash: the same write
 may legitimately have advanced history. The independently opened SDK and trust
 anchor remain responsible for validating current history and readiness.
 
-This follows the published [init-container guide](https://github.com/mrchypark/rhiza/blob/v0.27.4/docs/local-init-container-recovery.md).
+This follows the published [v0.28.0 init-container guide](https://github.com/mrchypark/rhiza/blob/v0.28.0/docs/local-init-container-recovery.md).
 Ternal deliberately retains its stricter seeded-checkpoint and external-trust
 requirements; this command does not implement the SDK's empty-archive adoption.
 Read-only preflight downloads verification evidence before the SDK restore, so
 it is not a download-avoidance optimization or a typed staging handoff.
 
-Rhiza v0.27.4 requires Go 1.27.4 and keeps Local archive format 2. Ternal does
+[Rhiza v0.39.2](https://github.com/mrchypark/rhiza/releases/tag/v0.39.2)
+requires Go 1.27.5. Ternal does not qualify physical upgrades from
+earlier versions. Do not mix peers, roll out in place, or reuse previous-release WALs,
+archives or data directories. Keep the original deployment intact for logical
+export and use a new cluster and unused prefix. The provider contract creates
+fresh v0.39.2 state and reopens it with the same release in a separate process,
+both with and without the cache. This is not a migration test. Ternal does
 not migrate, adopt, or downgrade archives. The Local path remains one writer,
 object-store backed, and fail-closed when holder, trust state, or archive
-continuity is uncertain. [Rhiza v0.27.4 release notes](https://github.com/mrchypark/rhiza/releases/tag/v0.27.4)
-cover the bounded HTTP service failover client and diagnostics, not a Ternal
-production-cloud recovery qualification.
+continuity is uncertain. The cumulative [Rhiza v0.27.4-to-v0.27.7 changes](https://github.com/mrchypark/rhiza/compare/v0.27.4...v0.27.7)
+include Local compaction, read-index retry, SQL retention maintenance, and Graph
+safety changes, not a Ternal production-cloud recovery qualification.
+
+The subsequent [Rhiza v0.28.0 release](https://github.com/mrchypark/rhiza/releases/tag/v0.28.0)
+introduced LatticeDB Go v0.17.0 with a new native catalog format, retained by
+v0.29.0, the v0.30 series, and v0.37.0. Ternal's ordinary
+SQL-only materializer also opens that backing catalog; SQL policy 7 and Local
+archive format 2 do not establish native-file compatibility. This is not
+evidence of SQL-row corruption. Use a fresh DataDir and new object-store prefix
+for controlled qualification; do not implicitly convert existing user state
+or assume an older binary can reopen new-SDK-written state.
+
+The [Rhiza v0.29.0 release](https://github.com/mrchypark/rhiza/releases/tag/v0.29.0)
+reports adverse throughput and latency observations from selected candidate
+comparisons, not a complete release-to-release performance or RSS qualification.
+Successful checks do not invalidate those observations. Rhiza v0.30.1 includes
+the promoted-publisher-claim release fix tracked in
+[rhiza#429](https://github.com/mrchypark/rhiza/issues/429): promoted claims are
+released with a fresh bounded context, and startup admission has a five-second
+grace beyond the publisher lease. Rhiza v0.30.2 and v0.30.3 retain that fix and
+add LocalArchive sync, optimistic CAS, and bounded local-GC changes; Ternal
+still requires its own cold-reopen qualification and does not establish a
+recovery-time SLO. [Rhiza v0.30.4](https://github.com/mrchypark/rhiza/releases/tag/v0.30.4)
+updates the embedded SQLite driver to v0.39.0 and allows pre-freeze
+checkpoints during quorum drain. Neither requires a second backup engine
+or a Ternal-specific archive format.
 
 ## Identity, rollback, and retention
 

@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,33 @@ import (
 	"github.com/mrchypark/ternal/internal/auth"
 	"github.com/mrchypark/ternal/internal/store"
 )
+
+func TestAuditRelayFieldsAreBoundedAndEscaped(t *testing.T) {
+	id := "5c74dafe-08e5-4a37-bcc8-33411e866c02"
+	endpoint := strings.Repeat("a", 64)
+	items := []store.AuditEvent{
+		{Action: "relay.grant.renewed", UserID: "<actor>", CreatedAt: 99, After: json.RawMessage(`{"grant_id":"` + id + `","endpoint_id":"` + endpoint + `","expires_at":123,"secret":"must-not-render"}`)},
+		{Action: "relay.grant.created", After: json.RawMessage(`{"grant_id":`)},
+		{Action: "other", After: json.RawMessage(`{"grant_id":"` + id + `","endpoint_id":"` + endpoint + `","expires_at":123,"secret":"must-not-render"}`)},
+		{Action: "relay.grant.created", After: json.RawMessage(`{"grant_id":"<script>","endpoint_id":"` + endpoint + `","expires_at":123}`)},
+	}
+	table := auditTable(items)
+	if len(table.Rows) != len(items) || table.Rows[0].Cells[4] != id || table.Rows[0].Cells[5] != endpoint || table.Rows[0].Cells[6] != "123" || table.Rows[0].Cells[7] != "99" {
+		t.Fatal("valid relay fields missing")
+	}
+	for _, row := range table.Rows[1:] {
+		if row.Cells[4] != "" || row.Cells[5] != "" || row.Cells[6] != "" {
+			t.Fatal("invalid or unrelated details rendered")
+		}
+	}
+	var rendered bytes.Buffer
+	if err := templates.ExecuteTemplate(&rendered, "table", table); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rendered.String(), "must-not-render") || strings.Contains(rendered.String(), "<actor>") || !strings.Contains(rendered.String(), "&lt;actor&gt;") {
+		t.Fatalf("audit output leaked or failed to escape: %s", rendered.String())
+	}
+}
 
 func TestPortalRendersHTMXAndEscapesData(t *testing.T) {
 	s, err := store.Open(context.Background(), t.TempDir())

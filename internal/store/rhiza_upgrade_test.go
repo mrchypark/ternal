@@ -12,29 +12,29 @@ import (
 	"github.com/google/uuid"
 )
 
-type upgradeFixture struct {
+type restoreFixture struct {
 	HostID, PolicyID string
 	Anchor           trustAnchorRecord
 	Version          int64
 }
 
-// The provider runner compiles this same Ternal fixture against each exact
-// dependency version. It never uses an operational archive or user database.
-func TestRhizaUpgradeFixture(t *testing.T) {
-	phase := os.Getenv("TERNAL_UPGRADE_PHASE")
+// Seed and verify are separate processes from the same v0.39.2 build.
+// Earlier WALs and archives cannot be reused with the new binary format.
+func TestRhizaRestoreFixture(t *testing.T) {
+	phase := os.Getenv("TERNAL_RESTORE_PHASE")
 	if phase == "" {
-		t.Skip("cross-version fixture is run by object-store-contract.sh")
+		t.Skip("cross-process restore fixture is run by object-store-contract.sh")
 	}
 	if phase != "seed" && phase != "verify" {
-		t.Fatal("unknown upgrade fixture phase")
+		t.Fatal("unknown restore fixture phase")
 	}
-	wantVersion := os.Getenv("TERNAL_UPGRADE_EXPECTED_VERSION")
-	if wantVersion != "v0.21.2" && wantVersion != "v0.27.4" {
+	wantVersion := os.Getenv("TERNAL_RESTORE_EXPECTED_VERSION")
+	if wantVersion != "v0.39.2" {
 		t.Fatal("fixture requires an exact supported dependency version")
 	}
 	build, ok := debug.ReadBuildInfo()
-	if !ok || build.GoVersion != "go1.27.4" {
-		t.Fatal("fixture was not built with Go 1.27.4")
+	if !ok || build.GoVersion != "go1.27.5" {
+		t.Fatal("fixture was not built with Go 1.27.5")
 	}
 	found := false
 	for _, dependency := range build.Deps {
@@ -46,7 +46,7 @@ func TestRhizaUpgradeFixture(t *testing.T) {
 		t.Fatal("fixture dependency version or replacement differs from the expected release")
 	}
 	ctx, _ := providerContractSetup(t)
-	root := os.Getenv("TERNAL_UPGRADE_ROOT")
+	root := os.Getenv("TERNAL_RESTORE_ROOT")
 	if root == "" || !filepath.IsAbs(root) {
 		t.Fatal("fixture requires an isolated absolute root")
 	}
@@ -57,22 +57,30 @@ func TestRhizaUpgradeFixture(t *testing.T) {
 		t.Fatal("fixture root must be a private directory in the runner's disposable tree")
 	}
 	dataDir := filepath.Join(root, "data")
-	if os.Getenv("TERNAL_UPGRADE_COLD") == "1" {
+	if phase == "verify" {
+		if info, err := os.Lstat(dataDir); err != nil || !info.IsDir() {
+			t.Fatal("missing seeded data directory")
+		}
+	}
+	if os.Getenv("TERNAL_RESTORE_COLD") == "1" {
+		if phase != "verify" {
+			t.Fatal("seed must always use the initial data directory")
+		}
 		dataDir = filepath.Join(root, "cold-data")
 		if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
 			t.Fatalf("cold restore root must not exist: %v", err)
 		}
 	}
-	prefix := os.Getenv("TERNAL_UPGRADE_PREFIX")
-	if !strings.HasPrefix(prefix, "upgrade/") || strings.ContainsAny(prefix, "\\\r\n\t ") {
-		t.Fatal("fixture requires a disposable upgrade prefix")
+	prefix := os.Getenv("TERNAL_RESTORE_PREFIX")
+	if !strings.HasPrefix(prefix, "restore/") || strings.ContainsAny(prefix, "\\\r\n\t ") {
+		t.Fatal("fixture requires a disposable restore prefix")
 	}
 	t.Setenv("TERNAL_OBJECT_STORE_PREFIX", prefix)
-	t.Setenv("TERNAL_DATA_CLUSTER_ID", "ternal-upgrade-"+os.Getenv("TERNAL_TEST_PROVIDER"))
-	t.Setenv("TERNAL_TRUST_ANCHOR_CONFIGMAP", "upgrade-contract")
+	t.Setenv("TERNAL_DATA_CLUSTER_ID", "ternal-restore-"+os.Getenv("TERNAL_TEST_PROVIDER"))
+	t.Setenv("TERNAL_TRUST_ANCHOR_CONFIGMAP", "restore-contract")
 	t.Setenv("TERNAL_TRUST_ANCHOR_NAMESPACE", "test")
 	fixtureFile := filepath.Join(root, "fixture.json")
-	fixture := upgradeFixture{}
+	fixture := restoreFixture{}
 	if phase == "seed" {
 		if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
 			t.Fatal("seed fixture must not open an existing DataDir")
@@ -95,7 +103,8 @@ func TestRhizaUpgradeFixture(t *testing.T) {
 	previous := kubernetesAnchorBackend
 	kubernetesAnchorBackend = func(string, string) trustAnchorBackend { return anchor }
 	t.Cleanup(func() { kubernetesAnchorBackend = previous })
-	current, err := Open(ctx, dataDir)
+	t.Setenv("TERNAL_DATA_DIR", dataDir)
+	current, err := OpenFromEnv(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,14 +118,14 @@ func TestRhizaUpgradeFixture(t *testing.T) {
 	if err := current.Ready(ctx); err != nil {
 		t.Fatal(err)
 	}
-	const actor = "upgrade-fixture"
+	const actor = "restore-fixture"
 	if phase == "seed" {
 		host, err := current.CreateHost(ctx, NewHost{Name: "old-host", EndpointID: strings.Repeat("d", 64), SSHUser: "ops", SSHPort: 2222}, actor)
 		if err != nil {
 			t.Fatal(err)
 		}
 		fixture.HostID = host.ID
-		policy, err := current.CreatePolicy(ctx, NewPolicy{Name: "old-policy", Principal: "groups:upgrade", HostSelector: "env=upgrade", SSHUsers: []string{"ops"}}, actor)
+		policy, err := current.CreatePolicy(ctx, NewPolicy{Name: "old-policy", Principal: "groups:restore", HostSelector: "env=restore", SSHUsers: []string{"ops"}}, actor)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -124,25 +133,25 @@ func TestRhizaUpgradeFixture(t *testing.T) {
 	} else {
 		host, err := current.GetHost(ctx, fixture.HostID)
 		if err != nil || host == nil || host.Name != "old-host" || host.SSHUser != "ops" {
-			t.Fatalf("upgrade lost old application host: %#v %v", host, err)
+			t.Fatalf("restore lost old application host: %#v %v", host, err)
 		}
 		policies, err := current.ListPolicies(ctx)
-		if err != nil || len(policies) != 1 || policies[0].ID != fixture.PolicyID || policies[0].Name != "old-policy" || policies[0].Principal != "groups:upgrade" || policies[0].HostSelector != "env=upgrade" || !reflect.DeepEqual(policies[0].SSHUsers, []string{"ops"}) {
-			t.Fatalf("upgrade lost old application policy: %#v %v", policies, err)
+		if err != nil || len(policies) != 1 || policies[0].ID != fixture.PolicyID || policies[0].Name != "old-policy" || policies[0].Principal != "groups:restore" || policies[0].HostSelector != "env=restore" || !reflect.DeepEqual(policies[0].SSHUsers, []string{"ops"}) {
+			t.Fatalf("restore lost old application policy: %#v %v", policies, err)
 		}
 		if err := current.UpdateHost(ctx, fixture.HostID, NewHost{Name: "new-host", EndpointID: host.EndpointID, SSHUser: "ops", SSHPort: 2222}, actor); err != nil {
 			t.Fatal(err)
 		}
-		if err := current.UpdatePolicy(ctx, fixture.PolicyID, NewPolicy{Name: "new-policy", Principal: "groups:upgrade", HostSelector: "env=upgrade", SSHUsers: []string{"ops"}}, actor); err != nil {
+		if err := current.UpdatePolicy(ctx, fixture.PolicyID, NewPolicy{Name: "new-policy", Principal: "groups:restore", HostSelector: "env=restore", SSHUsers: []string{"ops"}}, actor); err != nil {
 			t.Fatal(err)
 		}
 		host, err = current.GetHost(ctx, fixture.HostID)
 		if err != nil || host == nil || host.Name != "new-host" {
-			t.Fatalf("post-upgrade host write failed: %#v %v", host, err)
+			t.Fatalf("post-restore host write failed: %#v %v", host, err)
 		}
 		policies, err = current.ListPolicies(ctx)
 		if err != nil || len(policies) != 1 || policies[0].Name != "new-policy" {
-			t.Fatalf("post-upgrade policy write failed: %#v %v", policies, err)
+			t.Fatalf("post-restore policy write failed: %#v %v", policies, err)
 		}
 	}
 	if err := current.Close(); err != nil {
@@ -159,5 +168,5 @@ func TestRhizaUpgradeFixture(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Logf("Ternal fixture %s passed: dependency=%s Go=%s cold=%t", phase, wantVersion, build.GoVersion, os.Getenv("TERNAL_UPGRADE_COLD") == "1")
+	t.Logf("Ternal fixture %s passed: dependency=%s Go=%s cold=%t", phase, wantVersion, build.GoVersion, os.Getenv("TERNAL_RESTORE_COLD") == "1")
 }

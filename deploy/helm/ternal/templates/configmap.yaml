@@ -5,8 +5,8 @@
 {{- $managedRelay := default dict .Values.transport.managedRelay -}}
 {{- $data := default dict .Values.data -}}
 {{- $dataMode := default "standalone" $data.mode -}}
-{{- if (default dict .Values.operator).enabled -}}
-{{- fail "operator.enabled is unqualified with the embedded Rhiza SDK; keep operator.enabled=false" -}}
+{{- if not (kindIs "bool" .Values.operator.enabled) -}}
+{{- fail "operator.enabled must be a boolean" -}}
 {{- end -}}
 {{- if not (has $dataMode (list "standalone" "ha" "local")) -}}
 {{- fail "data.mode must be standalone, ha, or local" -}}
@@ -90,7 +90,7 @@ data:
 {{ if ($managedRelay.enabled | default false) }}
   TERNAL_RELAY_BIND: 0.0.0.0:3001
 {{ end }}
-  TERNAL_DATA_DIR: /data/ternal
+  TERNAL_DATA_DIR: {{ ternary "/var/lib/rhiza" "/data/ternal" .Values.operator.enabled }}
 {{ if eq $dataMode "local" }}
   TERNAL_DATA_LOCAL: "1"
   TERNAL_LOCAL_PREFLIGHT_STAGING_DIR: /staging
@@ -105,7 +105,7 @@ data:
   TERNAL_OBJECT_STORE_PROVIDER: {{ $objectStore.provider | quote }}
   TERNAL_OBJECT_STORE_ENDPOINT: {{ default "" $objectStore.endpoint | quote }}
   TERNAL_OBJECT_STORE_BUCKET: {{ $objectStoreBucket | quote }}
-  TERNAL_OBJECT_STORE_PREFIX: {{ default (printf "clusters/%s" $clusterID) $objectStore.prefix | quote }}
+  TERNAL_OBJECT_STORE_PREFIX: {{ include "ternal.storageRoot" . | quote }}
   TERNAL_OBJECT_STORE_REGION: {{ default "" $objectStore.region | quote }}
   TERNAL_OBJECT_STORE_INSECURE: {{ ternary "true" "false" ($objectStore.insecure | default false) | quote }}
   TERNAL_OBJECT_STORE_DURABILITY: {{ default "before-ack" $objectStore.durability | quote }}

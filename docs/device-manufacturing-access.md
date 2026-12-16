@@ -60,7 +60,7 @@ installed generation.
    fingerprint, and explicit direct or relay route.
 4. `ternalctl` obtains a relay grant bound to its persistent pigeons endpoint
    for exactly 300 seconds.
-5. OpenSSH connects through `pigeons fly --stdio` with strict host-key checking.
+5. OpenSSH connects through `ternalctl proxy` and the bundled transport with strict host-key checking.
 6. A missing route, mismatched host key, expired grant, revoked device, or
    unapproved user fails closed.
 
