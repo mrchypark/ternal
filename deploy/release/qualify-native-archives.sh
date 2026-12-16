@@ -20,8 +20,6 @@ esac
 for tool in tar ssh-keygen awk cmp grep find; do
 	command -v "$tool" >/dev/null 2>&1 || { echo "missing required command: $tool" >&2; exit 127; }
 done
-timeout_bin=$(command -v timeout || command -v gtimeout || true)
-[ -n "$timeout_bin" ] || { echo 'timeout or gtimeout is required' >&2; exit 127; }
 sha_bin=$(command -v sha256sum || command -v shasum || true)
 [ -n "$sha_bin" ] || { echo 'sha256sum or shasum is required' >&2; exit 127; }
 digest() {
@@ -52,10 +50,18 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 mkdir "$work/home" "$work/config" "$work/tmp" "$work/extracted"
+case "$host" in
+	macos-*) sh "$(dirname "$0")/../../scripts/archive-timer" "$work/timer" ;;
+	linux-*) timeout_bin=$(command -v timeout || command -v gtimeout) ;;
+esac
 run() {
+	case "$host" in
+		macos-*) set -- "$work/timer" "$@" ;;
+		linux-*) set -- "$timeout_bin" --kill-after=2s 20s "$@" ;;
+	esac
 	env -i PATH="$PATH" HOME="$work/home" TMPDIR="$work/tmp" XDG_CONFIG_HOME="$work/config" \
 		TERNAL_CONFIG_DIR="$work/config" TERNAL_API_URL=http://127.0.0.1:1 \
-		"$timeout_bin" --kill-after=2s 20s "$@"
+		"$@"
 }
 fail() { echo "$1" >&2; exit 1; }
 
