@@ -55,8 +55,10 @@ if native.count("-buildvcs=false") != 3:
     raise SystemExit("every native Go release build must disable ref-dependent VCS stamping")
 if windows_pigeons.count("-C link-arg=/Brepro") != 2:
     raise SystemExit("Windows pigeons builds must disable PE timestamp stamping")
-if re.search(r"\bcargo\s+test\b", windows_pigeons):
-    raise SystemExit("deferred Windows functional tests must not block release packaging")
+if windows_pigeons.count("cargo test --locked") != 2:
+    raise SystemExit("Windows upstream and Ternal bridge tests must remain mandatory")
+if windows_pigeons.index("cargo test --locked") > windows_pigeons.index("cargo build --locked --release"):
+    raise SystemExit("Windows bridge tests must run before the release binary is built")
 for required in (
     "cargo build --locked --release",
     "Assert-Sha256 $archive $config.PIGEONS_SOURCE_SHA256",
@@ -66,8 +68,8 @@ for required in (
         raise SystemExit(f"Windows build integrity guard is missing: {required}")
 if "cargo test --locked" not in pathlib.Path("deploy/agent/build-pigeons-native.sh").read_text():
     raise SystemExit("Linux/macOS upstream tests must remain mandatory")
-if "Windows functional tests are deferred" not in pathlib.Path("deploy/cli/package-windows.ps1").read_text():
-    raise SystemExit("Windows bundles must disclose deferred functional qualification")
+if "full Windows OpenSSH/relay runtime qualification is deferred" not in pathlib.Path("deploy/cli/package-windows.ps1").read_text():
+    raise SystemExit("Windows bundles must disclose deferred end-to-end qualification")
 
 qualification = "          sh deploy/release/qualify-native-archives.sh \"$@\""
 steps = re.split(r"(?m)^      - name: ", native)

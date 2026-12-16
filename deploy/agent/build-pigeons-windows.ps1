@@ -1,6 +1,5 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-throw 'Ternal transport Windows ACL support is not yet verified; refusing to build an incompatible package.'
 
 function Get-NativeWindowsPlatform {
     if (-not [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)) { throw 'pigeons Windows build requires Windows' }
@@ -33,6 +32,7 @@ $targetDirectory = AbsolutePath $(if ([string]::IsNullOrWhiteSpace($env:TERNAL_T
 if ([System.IO.Path]::GetExtension($output) -cne '.exe') { throw "pigeons Windows output must use .exe: $output" }
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ('ternal pigeons build ' + [guid]::NewGuid().ToString('N'))
 $archive = Join-Path $work 'pigeons.tar.gz'; $sourceDirectory = Join-Path $work "pigeons-$($config.PIGEONS_COMMIT)"
+$repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     $ProgressPreference = 'SilentlyContinue'
@@ -45,11 +45,13 @@ try {
     $env:CARGO_TARGET_DIR = $targetDirectory
     $env:RUSTFLAGS = if ([string]::IsNullOrWhiteSpace($previousRustFlags)) { '-C link-arg=/Brepro' } else { "$previousRustFlags -C link-arg=/Brepro" }
     try {
-        # Windows functional qualification is deferred; packaging integrity remains mandatory.
-        Write-Warning 'Windows functional tests are deferred; this build does not qualify runtime behavior.'
-        & cargo build --locked --release --manifest-path (Join-Path $sourceDirectory 'Cargo.toml'); if ($LASTEXITCODE -ne 0) { throw 'cargo failed to build pinned pigeons' }
+        & cargo fmt --all --manifest-path (Join-Path $sourceDirectory 'Cargo.toml') -- --check; if ($LASTEXITCODE -ne 0) { throw 'pinned pigeons formatting check failed' }
+        & cargo test --locked --manifest-path (Join-Path $sourceDirectory 'Cargo.toml'); if ($LASTEXITCODE -ne 0) { throw 'pinned pigeons tests failed' }
+        $bridgeManifest = Join-Path $repoRoot 'transport/bridge/Cargo.toml'
+        & cargo test --locked --manifest-path $bridgeManifest; if ($LASTEXITCODE -ne 0) { throw 'Ternal transport bridge tests failed' }
+        & cargo build --locked --release --manifest-path $bridgeManifest; if ($LASTEXITCODE -ne 0) { throw 'cargo failed to build Ternal transport bridge' }
     } finally { $env:RUSTFLAGS = $previousRustFlags; $env:CARGO_TARGET_DIR = $previousTarget }
-    $builtBinary = Join-Path $targetDirectory 'release/pigeons.exe'; if (-not (Test-Path -LiteralPath $builtBinary -PathType Leaf)) { throw "cargo did not produce expected binary: $builtBinary" }
+    $builtBinary = Join-Path $targetDirectory 'release/ternal-transport.exe'; if (-not (Test-Path -LiteralPath $builtBinary -PathType Leaf)) { throw "cargo did not produce expected Ternal transport binary: $builtBinary" }
     New-Item -ItemType Directory -Path (Split-Path -Parent $output) -Force | Out-Null; Copy-Item -LiteralPath $builtBinary -Destination $output -Force
     Write-Output ("built`t{0}`tpigeons={1}`tcommit={2}" -f $output, $config.PIGEONS_VERSION, $config.PIGEONS_COMMIT)
 } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
