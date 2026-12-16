@@ -43,7 +43,6 @@ rm "$work/positive.go"
 
 printf '\nfunc positive() string { return os.Getenv("%s_NODE_ID") }\n' "$engine" >>"$work/internal/store/local_config.go"
 reject 'positive use next to the Local deny-list'
-cp "$repo/internal/store/local_config.go" "$work/internal/store/local_config.go"
 
 sed "/\"${engine}_NODE_ID\",/d" "$repo/internal/store/local_config.go" >"$work/internal/store/local_config.go"
 reject 'an incomplete Local deny-list'
