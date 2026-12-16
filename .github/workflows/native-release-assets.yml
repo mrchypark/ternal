@@ -2,41 +2,47 @@ name: Native release assets
 
 on:
   workflow_call:
+    inputs:
+      unix_only:
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      platforms: ${{ steps.scope.outputs.platforms }}
+    steps:
+      - name: Select qualified platforms
+        id: scope
+        env:
+          unix_only: ${{ inputs.unix_only }}
+        run: |
+          set -euo pipefail
+          platforms=$(jq -c --argjson unix "$unix_only" 'map(select(.family == "unix" or ($unix | not)))' <<'JSON'
+          [
+            {"platform":"linux-amd64","runner":"ubuntu-24.04","family":"unix","archive":"ternalctl-linux-amd64.tar.gz"},
+            {"platform":"linux-arm64","runner":"ubuntu-24.04-arm","family":"unix","archive":"ternalctl-linux-arm64.tar.gz"},
+            {"platform":"macos-amd64","runner":"macos-15-intel","family":"unix","archive":"ternalctl-macos-amd64.tar.gz"},
+            {"platform":"macos-arm64","runner":"macos-15","family":"unix","archive":"ternalctl-macos-arm64.tar.gz"},
+            {"platform":"windows-amd64","runner":"windows-2025","family":"windows","archive":"ternalctl-windows-amd64.zip"},
+            {"platform":"windows-arm64","runner":"windows-11-arm","family":"windows","archive":"ternalctl-windows-arm64.zip"}
+          ]
+          JSON
+          )
+          echo "platforms=$platforms" >>"$GITHUB_OUTPUT"
+
   native:
+    needs: plan
     name: Native ${{ matrix.platform }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux-amd64
-            runner: ubuntu-24.04
-            family: unix
-            archive: ternalctl-linux-amd64.tar.gz
-          - platform: linux-arm64
-            runner: ubuntu-24.04-arm
-            family: unix
-            archive: ternalctl-linux-arm64.tar.gz
-          - platform: macos-amd64
-            runner: macos-15-intel
-            family: unix
-            archive: ternalctl-macos-amd64.tar.gz
-          - platform: macos-arm64
-            runner: macos-15
-            family: unix
-            archive: ternalctl-macos-arm64.tar.gz
-          - platform: windows-amd64
-            runner: windows-2025
-            family: windows
-            archive: ternalctl-windows-amd64.zip
-          - platform: windows-arm64
-            runner: windows-11-arm
-            family: windows
-            archive: ternalctl-windows-arm64.zip
+        include: ${{ fromJSON(needs.plan.outputs.platforms) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     steps:
@@ -50,10 +56,10 @@ jobs:
           cache: true
 
       - name: Install pinned Rust toolchain
-        run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --no-self-update
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --no-self-update
 
       - name: Select pinned Rust toolchain
-        run: rustup default 1.95.0
+        run: rustup default 1.100.1
 
       - name: Install Linux native build dependencies
         if: startsWith(matrix.platform, 'linux-')
