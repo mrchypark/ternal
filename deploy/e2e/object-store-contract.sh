@@ -5,7 +5,7 @@ exec 3>&2
 usage() { printf '%s\n' 'usage: object-store-contract.sh [--plan] s3|gcs|azure' '       object-store-contract.sh --check-fixture LOG seed|verify VERSION false|true' >&2; exit 2; }
 fixture_passed() {
   [ -f "$1" ] && [ -r "$1" ] || return 1
-  case "$2:$3:$4" in seed:v0.39.2:false|verify:v0.39.2:false|verify:v0.39.2:true) ;; *) return 1 ;; esac
+  case "$2:$3:$4" in seed:v0.41.0:false|verify:v0.41.0:false|verify:v0.41.0:true) ;; *) return 1 ;; esac
   passes=$(grep -Ec '^--- PASS: TestRhizaRestoreFixture \([0-9]+([.][0-9]+)?s\)$' "$1" || true)
   [ "$passes" = 1 ] || return 1
   if grep -Eq '^--- (SKIP|FAIL): TestRhizaRestoreFixture([ /]|$)|no tests to run' "$1"; then return 1; fi
@@ -42,12 +42,12 @@ fi
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
 GO=${GO:-$(GOTOOLCHAIN=go1.27.5 go env GOROOT)/bin/go}
 [ "$("$GO" version | cut -d ' ' -f 3)" = go1.27.5 ] || { printf '%s\n' 'Go 1.27.5 is required' >&2; exit 1; }
-release_json=$(GOWORK=off "$GO" mod download -json github.com/mrchypark/rhiza@v0.39.2)
+release_json=$(GOWORK=off "$GO" mod download -json github.com/mrchypark/rhiza@v0.41.0)
 printf '%s\n' "$release_json" | jq -e \
   '.Path == "github.com/mrchypark/rhiza" and
-   .Version == "v0.39.2" and
-   .Sum == "h1:JKpzQG5/S2HMaMo2p4/DVh5j0pURprXuA+xyTw8vwLk=" and
-   .GoModSum == "h1:hu5Mzh7ZL/Qa2252yh/bPiwa3qp50jX/V8UHLrpHjZ4="' >/dev/null
+   .Version == "v0.41.0" and
+   .Sum == "h1:U5t/+lEIm2FHpBIwbPJLnTLvRTjEGvNTGW2h3rRnplw=" and
+   .GoModSum == "h1:f+pWSGbqIQE9eOb0xWhGmbQNvWfhrdeHtQVzMqauWDY="' >/dev/null
 modcache=$("$GO" env GOMODCACHE)
 gocache=$("$GO" env GOCACHE)
 owner="tc-$provider-$$-$(date +%s)"
@@ -284,24 +284,24 @@ for race in normal race; do
   printf 'provider=%s suite=%s PASS\n' "$provider" "$race"
 done
 
-# Qualify v0.39.2 on fresh storage. Seed a new prefix in a separate
+# Qualify v0.41.0 on fresh storage. Seed a new prefix in a separate
 # process running the same pinned build; never adopt a previous-release archive.
 go_env "$GO" test -mod=readonly -c -o "$work/restore.test" ./internal/store
 go_env "$GO" version -m "$work/restore.test" > "$work/restore-build.txt"
 grep -F 'go1.27.5' "$work/restore-build.txt"
-grep -Fx "$(printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.39.2\th1:JKpzQG5/S2HMaMo2p4/DVh5j0pURprXuA+xyTw8vwLk=')" "$work/restore-build.txt"
+grep -Fx "$(printf '\tdep\tgithub.com/mrchypark/rhiza\tv0.41.0\th1:U5t/+lEIm2FHpBIwbPJLnTLvRTjEGvNTGW2h3rRnplw=')" "$work/restore-build.txt"
 for mode in warm cold; do
   mkdir "$work/$mode"
   prefix="restore/$owner/$mode"
-  test_env env TERNAL_RESTORE_PHASE=seed TERNAL_RESTORE_EXPECTED_VERSION=v0.39.2 TERNAL_RESTORE_ROOT="$work/$mode" TERNAL_RESTORE_PREFIX="$prefix" \
+  test_env env TERNAL_RESTORE_PHASE=seed TERNAL_RESTORE_EXPECTED_VERSION=v0.41.0 TERNAL_RESTORE_ROOT="$work/$mode" TERNAL_RESTORE_PREFIX="$prefix" \
     "$work/restore.test" -test.v -test.timeout=4m -test.run '^TestRhizaRestoreFixture$' > "$work/$mode-seed.log" 2>&1
-  fixture_passed "$work/$mode-seed.log" seed v0.39.2 false
+  fixture_passed "$work/$mode-seed.log" seed v0.41.0 false
   cold=0
   [ "$mode" != cold ] || cold=1
-  test_env env TERNAL_RESTORE_PHASE=verify TERNAL_RESTORE_EXPECTED_VERSION=v0.39.2 TERNAL_RESTORE_ROOT="$work/$mode" TERNAL_RESTORE_PREFIX="$prefix" TERNAL_RESTORE_COLD="$cold" \
+  test_env env TERNAL_RESTORE_PHASE=verify TERNAL_RESTORE_EXPECTED_VERSION=v0.41.0 TERNAL_RESTORE_ROOT="$work/$mode" TERNAL_RESTORE_PREFIX="$prefix" TERNAL_RESTORE_COLD="$cold" \
     "$work/restore.test" -test.v -test.timeout=4m -test.run '^TestRhizaRestoreFixture$' > "$work/$mode-verify.log" 2>&1
   cold_bool=false
   [ "$cold" -ne 1 ] || cold_bool=true
-  fixture_passed "$work/$mode-verify.log" verify v0.39.2 "$cold_bool"
-  printf 'provider=%s restore=v0.39.2 mode=%s PASS\n' "$provider" "$mode"
+  fixture_passed "$work/$mode-verify.log" verify v0.41.0 "$cold_bool"
+  printf 'provider=%s restore=v0.41.0 mode=%s PASS\n' "$provider" "$mode"
 done
