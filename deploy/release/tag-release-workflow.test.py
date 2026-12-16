@@ -115,9 +115,12 @@ for required in (
     "sh deploy/pigeons-smoke/transport-matrix.test.sh",
     "sh deploy/release/qualify-native-archives.test.sh",
     "sh deploy/vind/helm-render-check.sh",
+    "go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl",
 ):
     if required not in lint:
         raise SystemExit(f"CI lint/contract job lost a mandatory gate: {required}")
+if lint.index("go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl") > lint.index("sh deploy/cli/package-linux-amd64.test.sh"):
+    raise SystemExit("CI packaging contract must build its real CLI input before testing it")
 
 go_test = job_sources["go-test"]
 if "go test -race -count=1 -timeout=10m ./..." not in go_test:
