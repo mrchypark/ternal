@@ -122,14 +122,10 @@ jobs:
           TERNAL_TRANSPORT_BIN="dist/pigeons-${{ matrix.platform }}" sh deploy/agent/package-linux-amd64.sh "${{ matrix.platform }}" >/dev/null
           cmp "$RUNNER_TEMP/first-$agent_archive" "dist/$agent_archive"
 
-      - name: Install macOS qualification timer
+      - name: Verify macOS qualification timer
         if: startsWith(matrix.platform, 'macos-')
         shell: bash
-        run: |
-          set -euo pipefail
-          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install coreutils
-          command -v gtimeout
-          gtimeout --version
+        run: go test -count=1 -timeout=30s ./scripts/archive-timer-src
 
       - name: Qualify native archive functions
         if: matrix.family == 'unix'

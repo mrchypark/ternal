@@ -1,0 +1,5 @@
+#!/bin/sh
+# Build once inside the qualifier's private directory, before env -i.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+exec env GOWORK=off CGO_ENABLED=0 go build -C "$root" -mod=readonly -trimpath -buildvcs=false -o "$1" ./scripts/archive-timer-src
