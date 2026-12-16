@@ -68,8 +68,8 @@ for required in (
         raise SystemExit(f"Windows build integrity guard is missing: {required}")
 if "cargo test --locked" not in pathlib.Path("deploy/agent/build-pigeons-native.sh").read_text():
     raise SystemExit("Linux/macOS upstream tests must remain mandatory")
-if "Windows functional tests are deferred" not in pathlib.Path("deploy/cli/package-windows.ps1").read_text():
-    raise SystemExit("Windows bundles must disclose deferred functional qualification")
+if "full Windows OpenSSH/relay runtime qualification is deferred" not in pathlib.Path("deploy/cli/package-windows.ps1").read_text():
+    raise SystemExit("Windows bundles must disclose deferred end-to-end qualification")
 
 qualification = "          sh deploy/release/qualify-native-archives.sh \"$@\""
 steps = re.split(r"(?m)^      - name: ", native)
