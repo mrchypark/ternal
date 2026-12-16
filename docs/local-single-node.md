@@ -96,7 +96,7 @@ or actual Kubernetes admission execution. Those require their own evidence.
 ## True Local mode (seeded archive)
 
 Ternal's explicit `data.mode=local` / `TERNAL_DATA_LOCAL=1` path uses the
-published Rhiza v0.38.0 `Local:true` SDK. It has one writer, no voter listeners,
+published Rhiza v0.39.2 `Local:true` SDK. It has one writer, no voter listeners,
 no peer membership, and no Operator. The existing `standalone` mode still runs
 one embedded voter with `Local:false`; HA still runs three voters. None of
 their defaults change.
@@ -110,7 +110,7 @@ Local archive recovery-anchor service.
 ## Prerequisites and safety boundary
 
 Use a fresh dedicated DataDir, object-store prefix, cluster ID, and external
-trust anchor. Rhiza v0.38.0 changes storage formats for all providers;
+trust anchor. Ternal qualifies only fresh Rhiza v0.39.2 storage;
 there is no automatic migration, adoption, cleanup, or downgrade. Never point
 this configuration at a legacy archive or unknown nonempty directory.
 
@@ -221,12 +221,12 @@ requirements; this command does not implement the SDK's empty-archive adoption.
 Read-only preflight downloads verification evidence before the SDK restore, so
 it is not a download-avoidance optimization or a typed staging handoff.
 
-[Rhiza v0.38.0](https://github.com/mrchypark/rhiza/releases/tag/v0.38.0)
-requires Go 1.27.5. Its binary storage and peer formats are incompatible with
-earlier versions. Do not mix peers, roll out in place, or reuse pre-v0.38 WALs,
+[Rhiza v0.39.2](https://github.com/mrchypark/rhiza/releases/tag/v0.39.2)
+requires Go 1.27.5. Ternal does not qualify physical upgrades from
+earlier versions. Do not mix peers, roll out in place, or reuse previous-release WALs,
 archives or data directories. Keep the original deployment intact for logical
 export and use a new cluster and unused prefix. The provider contract creates
-fresh v0.38.0 state and reopens it with the same release in a separate process,
+fresh v0.39.2 state and reopens it with the same release in a separate process,
 both with and without the cache. This is not a migration test. Ternal does
 not migrate, adopt, or downgrade archives. The Local path remains one writer,
 object-store backed, and fail-closed when holder, trust state, or archive
