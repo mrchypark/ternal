@@ -20,7 +20,7 @@ exercise the published SDK. The operator checks the actual Secret on reconcile. 
 {{- end -}}
 {{- if .Values.operator.guardOnly -}}
 {{- $guard := $runtime.GuardOnly -}}
-{{- if or (ne $guard.Service .Release.Name) (ne $guard.WriterImage $writer) (ne $guard.Version "before-ack-guard-v1") (hasKey $guard "SQLSecret") (ne $runtime.InitImage "ghcr.io/mrchypark/rhiza-operator@sha256:f2ca00e67dd59f7f91598a856c6c820291d6f1dd2b754b394cedeca6da99eb2e") -}}
+{{- if or (ne $guard.Service .Release.Name) (ne $guard.WriterImage $writer) (ne $guard.Version "before-ack-guard-v1") (hasKey $guard "SQLSecret") (ne $runtime.InitImage "ghcr.io/mrchypark/rhiza-operator@sha256:0e707fc37ebc3517d3f27e075d2b5fbfc3afb3b64e77cfd6d2df6a53b5db56e2") -}}
 {{- fail "guarded profile requires matching official init, embedded writer, Service and BeforeAck policy without SQLSecret" -}}
 {{- end -}}
 {{- end -}}
