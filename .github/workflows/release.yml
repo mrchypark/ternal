@@ -184,12 +184,12 @@ jobs:
             docker run --rm \
               -e DOCKER_CONFIG=/auth \
               -v "$HOME/.docker/config.json:/auth/config.json:ro" \
-              mirror.gcr.io/anchore/grype:v0.104.1@sha256:e7d3cb36d2ebfb522141d83a5d0df9cda301f7e9f8747ee4af41f12c478fa77c \
+              ghcr.io/anchore/grype:v0.104.1@sha256:e7d3cb36d2ebfb522141d83a5d0df9cda301f7e9f8747ee4af41f12c478fa77c \
               "$IMAGE_NAME@$DIGEST" --platform "linux/$arch" --fail-on high
             docker run --rm \
               -e DOCKER_CONFIG=/auth \
               -v "$HOME/.docker/config.json:/auth/config.json:ro" \
-              mirror.gcr.io/anchore/syft:v1.33.0@sha256:f94e5d9fce1f2278491a8e3a63bd5f6ddb81fdfdbb8bf7a1637565c1d5344357 \
+              ghcr.io/anchore/syft:v1.33.0@sha256:f94e5d9fce1f2278491a8e3a63bd5f6ddb81fdfdbb8bf7a1637565c1d5344357 \
               "$IMAGE_NAME@$DIGEST" --platform "linux/$arch" -o spdx-json > "sbom-$arch.spdx.json"
           done
 
