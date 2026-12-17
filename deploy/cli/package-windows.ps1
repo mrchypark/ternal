@@ -178,6 +178,7 @@ if ($null -eq $pigeonsBinary) {
     try {
         $env:TERNAL_TRANSPORT_OUTPUT = $pigeonsBinary
         & (Join-Path $agentScriptDirectory 'build-pigeons-windows.ps1')
+        if (-not $?) { throw 'pinned pigeons build failed' }
     } finally {
         Set-EnvironmentValue 'TERNAL_TRANSPORT_OUTPUT' $(if ($hadBuildOutput) { $previousBuildOutput } else { $null })
     }
