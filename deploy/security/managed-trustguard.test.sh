@@ -18,7 +18,7 @@ helm template ternal "$root/deploy/helm/ternal" --namespace fixture --show-only 
   --set operator.enabled=true,operator.guardOnly=true,operator.automaticRecovery=A,operator.runtimeProfileSecret=ternal-profile >"$tmp/helm"
 yq -o=json . "$tmp/helm" >"$tmp/cr"
 jq -n --arg image "$img" '{kind:"Secret",immutable:true,metadata:{name:"ternal-profile",namespace:"fixture"},data:{"runtime.json":({
-  EmbeddedRuntime:true, InitImage:"ghcr.io/mrchypark/rhiza-operator@sha256:f2ca00e67dd59f7f91598a856c6c820291d6f1dd2b754b394cedeca6da99eb2e",
+  EmbeddedRuntime:true, InitImage:"ghcr.io/mrchypark/rhiza-operator@sha256:0e707fc37ebc3517d3f27e075d2b5fbfc3afb3b64e77cfd6d2df6a53b5db56e2",
   ApplicationProtocol:"rhiza-managed-request-append-only/v1",EvidenceFormat:"rhiza-managed-request-append-only/v1",
   PeerPort:9090,ProfileSecretName:"ternal-profile", GuardOnly:{Version:"before-ack-guard-v1",Service:"ternal",WriterImage:$image,
     Policy:{failureGraceSeconds:60,cooldownSeconds:600,maxRecoveriesPerDay:1}},

@@ -4,8 +4,8 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 export GOWORK=off
 sdk=$(go list -C "$root" -mod=readonly -m -f '{{if not .Replace}}{{.Version}}{{end}}' github.com/mrchypark/rhiza)
-if [ "$sdk" != v0.41.0 ]; then
-    echo "managed admission requires the reviewed Rhiza v0.41.0 module" >&2
+if [ "$sdk" != v0.41.1 ]; then
+    echo "managed admission requires the reviewed Rhiza v0.41.1 module" >&2
     exit 1
 fi
 exec go run -C "$root" -mod=readonly ./scripts/managed-contract-src

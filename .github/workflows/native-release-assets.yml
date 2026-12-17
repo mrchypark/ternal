@@ -210,11 +210,14 @@ jobs:
         shell: pwsh
         run: |
           ./deploy/agent/build-pigeons-windows.ps1
+          if (-not $?) { exit 1 }
           $env:TERNAL_TRANSPORT_BIN = "dist/pigeons-${{ matrix.platform }}.exe"
           ./deploy/cli/package-windows.ps1
+          if (-not $?) { exit 1 }
           $first = Join-Path $env:RUNNER_TEMP "first-${{ matrix.archive }}"
           Copy-Item -LiteralPath "dist/${{ matrix.archive }}" -Destination $first
           ./deploy/cli/package-windows.ps1 | Out-Null
+          if (-not $?) { exit 1 }
           $firstHash = (Get-FileHash -LiteralPath $first -Algorithm SHA256).Hash
           $secondHash = (Get-FileHash -LiteralPath "dist/${{ matrix.archive }}" -Algorithm SHA256).Hash
           if ($firstHash -cne $secondHash) { throw 'Windows archive is not reproducible' }

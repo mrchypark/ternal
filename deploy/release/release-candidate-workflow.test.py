@@ -55,14 +55,27 @@ if native.count("-buildvcs=false") != 3:
     raise SystemExit("every native Go release build must disable ref-dependent VCS stamping")
 if windows_pigeons.count("-C link-arg=/Brepro") != 2:
     raise SystemExit("Windows pigeons builds must disable PE timestamp stamping")
-if windows_pigeons.count("cargo test --locked") != 2:
-    raise SystemExit("Windows upstream and Ternal bridge tests must remain mandatory")
+if windows_pigeons.count("cargo test --locked") != 1:
+    raise SystemExit("Windows Ternal bridge tests must remain mandatory under cargo test")
+if windows_pigeons.count("cargo nextest run") != 1:
+    raise SystemExit("Windows upstream tests must run under cargo-nextest")
 if windows_pigeons.index("cargo test --locked") > windows_pigeons.index("cargo build --locked --release"):
     raise SystemExit("Windows bridge tests must run before the release binary is built")
+if windows_pigeons.index("cargo nextest run") > windows_pigeons.index("cargo build --locked --release"):
+    raise SystemExit("Windows upstream tests must run before the release binary is built")
 for required in (
     "cargo build --locked --release",
     "Assert-Sha256 $archive $config.PIGEONS_SOURCE_SHA256",
     "Assert-Sha256 (Join-Path $sourceDirectory 'Cargo.lock') $config.PIGEONS_CARGO_LOCK_SHA256",
+    "cargo-nextest-$version-$TargetTriple.zip",
+    "cargo nextest run",
+    "--config-file (Join-Path $sourceDirectory '.github/nextest.toml')",
+    "--profile windows-ci",
+    "--workspace --all-features --lib --bins --tests --examples --target $targetTriple",
+    "f4764e4f58c297b917364922b998c70b521a2fda271b0a7d141654a9800817d6",
+    "1e02ee45c8176b03b5dda6b355bf226060073b1d12b86f3f45b98c5b4e8a3a06",
+    "$nextestExit = $LASTEXITCODE",
+    "if ($nextestExit -ne 0) { exit $nextestExit }",
 ):
     if required not in windows_pigeons:
         raise SystemExit(f"Windows build integrity guard is missing: {required}")
