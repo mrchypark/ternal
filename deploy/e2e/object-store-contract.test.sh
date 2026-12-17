@@ -145,7 +145,7 @@ case $(basename "$0") in
             role=proxy
             [ "$network" = bridge ] && [ "$publish" = 127.0.0.1::8080 ] && [ "$readonly" -eq 1 ] && [ "$security" = no-new-privileges ]
             [ "$entrypoint" = /usr/bin/caddy ]
-            [ "$image" = docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 ]
+            [ "$image" = mirror.gcr.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 ]
             for directory in data config tmp; do
               case "$tmpfs " in *" /$directory:rw,noexec,nosuid,size=1m,uid=1001,gid=0,mode=0700 "*) ;; *) exit 64 ;; esac
             done
@@ -169,7 +169,7 @@ case $(basename "$0") in
           *)
             role=emulator
             [ "$network" = "$owner" ] && [ -z "$publish" ]
-            case "$image" in floci/floci*@sha256:*) ;; *) exit 64 ;; esac
+            case "$image" in mirror.gcr.io/floci/floci*@sha256:*) ;; *) exit 64 ;; esac
             [ "$CONTRACT_MOCK_CASE" != emulator-exited ] || running=false
             ;;
         esac
@@ -251,7 +251,7 @@ runner=$root/deploy/e2e/object-store-contract.sh
 for provider in s3 gcs azure; do
   plan=$(sh "$runner" --plan "$provider")
   printf '%s\n' "$plan" | grep -Fx "provider=$provider" >/dev/null
-  printf '%s\n' "$plan" | grep -E '^image=floci/floci(-gcp|-az)?@sha256:[0-9a-f]{64}$' >/dev/null
+  printf '%s\n' "$plan" | grep -E '^image=mirror\.gcr\.io/floci/floci(-gcp|-az)?@sha256:[0-9a-f]{64}$' >/dev/null
 done
 for provider in '' filesystem remote; do
   if sh "$runner" --plan "$provider" >/dev/null 2>&1; then exit 1; fi

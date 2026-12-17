@@ -7,7 +7,7 @@ sh -n "$script"
 # The fixture is Linux-only. Do not create a cluster merely to test orchestration.
 grep -F '[ "$(uname -s)" = Linux ]' "$script" >/dev/null
 grep -F "kind version 0.31.0" "$script" >/dev/null
-grep -F 'kindest/node:v1.34.3@sha256:08497ee19eace7b4b5348db5c6a1591d7752b164530a36f855cb0f2bdcbadd48' "$script" >/dev/null
+grep -F 'mirror.gcr.io/kindest/node:v1.34.3@sha256:08497ee19eace7b4b5348db5c6a1591d7752b164530a36f855cb0f2bdcbadd48' "$script" >/dev/null
 grep -F 'https://github.com/kubernetes-sigs/kind/releases/tag/v0.31.0' "$script" >/dev/null
 grep -F 'NR > 120 { exit }' "$script" >/dev/null
 grep -F 'export KUBECONFIG="$work/kubeconfig"' "$script" >/dev/null

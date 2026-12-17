@@ -26,12 +26,12 @@ engine=${TERNAL_CONTRACT_ENGINE:-docker}
 case "$engine" in docker|apple) ;; *) usage ;; esac
 case $(uname -m) in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=amd64 ;; *) usage ;; esac
 case "$provider:$arch" in
-  s3:amd64) image=floci/floci@sha256:7ab87e9a83909072aceb33d7026f8127a5f5dd693a974e0d30a0474eafcf91b9; port=4566; hostport=56466 ;;
-  s3:arm64) image=floci/floci@sha256:3df9677724e36251801f3828ea0bdcc2818afa96d8ec53f1741eaffdaeb990e1; port=4566; hostport=56466 ;;
-  gcs:amd64) image=floci/floci-gcp@sha256:042c0c6d29b992691ea640bfce91554329d29004cfe4b68aa2093da23e06784f; port=4588; hostport=56488 ;;
-  gcs:arm64) image=floci/floci-gcp@sha256:2799bd4688838420a8987d13383303714bc056eb013c27de9d1e98195390523f; port=4588; hostport=56488 ;;
-  azure:amd64) image=floci/floci-az@sha256:10272631bd93144520cba0141c9e71beba72b6bccc1c5266a3a2cfdc164b2225; port=4577; hostport=56477 ;;
-  azure:arm64) image=floci/floci-az@sha256:98afec5b0e41c58ebb7c4f17b876fac84f51b37bea7413064dd1d4f57cce9a30; port=4577; hostport=56477 ;;
+  s3:amd64) image=mirror.gcr.io/floci/floci@sha256:7ab87e9a83909072aceb33d7026f8127a5f5dd693a974e0d30a0474eafcf91b9; port=4566; hostport=56466 ;;
+  s3:arm64) image=mirror.gcr.io/floci/floci@sha256:3df9677724e36251801f3828ea0bdcc2818afa96d8ec53f1741eaffdaeb990e1; port=4566; hostport=56466 ;;
+  gcs:amd64) image=mirror.gcr.io/floci/floci-gcp@sha256:042c0c6d29b992691ea640bfce91554329d29004cfe4b68aa2093da23e06784f; port=4588; hostport=56488 ;;
+  gcs:arm64) image=mirror.gcr.io/floci/floci-gcp@sha256:2799bd4688838420a8987d13383303714bc056eb013c27de9d1e98195390523f; port=4588; hostport=56488 ;;
+  azure:amd64) image=mirror.gcr.io/floci/floci-az@sha256:10272631bd93144520cba0141c9e71beba72b6bccc1c5266a3a2cfdc164b2225; port=4577; hostport=56477 ;;
+  azure:arm64) image=mirror.gcr.io/floci/floci-az@sha256:98afec5b0e41c58ebb7c4f17b876fac84f51b37bea7413064dd1d4f57cce9a30; port=4577; hostport=56477 ;;
   *) usage ;;
 esac
 if [ "$plan" -eq 1 ]; then
@@ -53,7 +53,7 @@ gocache=$("$GO" env GOCACHE)
 owner="tc-$provider-$$-$(date +%s)"
 name=$owner
 proxy="$owner-proxy"
-proxy_image=docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+proxy_image=mirror.gcr.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 network=$owner
 umask 077
 work=$(mktemp -d "${TMPDIR:-/tmp}/ternal-provider-$provider.XXXXXX")
@@ -250,7 +250,7 @@ else
   container_owned=1
   container run --detach --name "$name" --network "$network" --memory 1G --cpus 2 \
     --user 1001:0 --cap-drop ALL --no-dns --label "ternal.contract.owner=$owner" \
-    --publish "127.0.0.1:$hostport:$port" "docker.io/$image" > "$work/container-id"
+    --publish "127.0.0.1:$hostport:$port" "$image" > "$work/container-id"
 fi
 case "$hostport" in ''|*[!0-9]*) exit 1 ;; esac
 endpoint="http://127.0.0.1:$hostport"
