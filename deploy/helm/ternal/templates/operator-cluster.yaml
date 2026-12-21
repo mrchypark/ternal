@@ -11,17 +11,22 @@ its content into any manifest or error message. Offline render tests separately
 exercise the published SDK. The operator checks the actual Secret on reconcile. */ -}}
 {{- if .Capabilities.APIVersions.Has "rhiza.mrchypark.dev/v1alpha2/RhizaCluster" -}}
 {{- $secret := lookup "v1" "Secret" .Release.Namespace $profile -}}
-{{- if not (and $secret $secret.immutable $secret.data (hasKey $secret.data "runtime.json")) -}}
-{{- fail "managed runtime requires an existing immutable profile Secret containing runtime.json" -}}
+{{- if not (and $secret $secret.immutable $secret.data (eq (len $secret.data) 1) (hasKey $secret.data "runtime.json")) -}}
+{{- fail "managed runtime requires an existing immutable profile Secret containing only runtime.json" -}}
 {{- end -}}
 {{- $runtime := index $secret.data "runtime.json" | b64dec | fromJson -}}
-{{- if or (not $runtime.EmbeddedRuntime) (ne (not (empty $runtime.GuardOnly)) .Values.operator.guardOnly) -}}
-{{- fail "runtime.json EmbeddedRuntime or GuardOnly does not match operator settings" -}}
+{{- if not (and (kindIs "map" $runtime) (hasKey $runtime "Storage") (kindIs "map" $runtime.Storage)) -}}
+{{- fail "runtime.json must be a JSON object with a Storage object" -}}
+{{- end -}}
+{{- $expectedInit := "ghcr.io/mrchypark/rhiza-operator@sha256:ed4dd9d2039653f8ec0c5cac817501b0d571fa1dd6302f712069d589e4c7d941" -}}
+{{- if or (hasKey $runtime "EmbeddedRuntime") (hasKey $runtime "GuardOnly") (hasKey $runtime "SQLSecret") (ne $runtime.ApplicationProtocol "rhiza-managed-request-append-only/v1") (ne $runtime.EvidenceFormat "rhiza-managed-request-append-only/v1") (ne $runtime.ProfileSecretName $profile) (ne (int $runtime.PeerPort) $port) (ne $runtime.InitImage $expectedInit) (ne $runtime.Storage.objstore_durability "before-ack") -}}
+{{- fail "managed profile requires flattened v0.49.2 schema, pinned official init image, matching protocol/profile/peerPort, and before-ack durability without legacy fields" -}}
 {{- end -}}
 {{- if .Values.operator.guardOnly -}}
-{{- $guard := $runtime.GuardOnly -}}
-{{- if or (ne $guard.Service .Release.Name) (ne $guard.WriterImage $writer) (ne $guard.Version "before-ack-guard-v1") (hasKey $guard "SQLSecret") (ne $runtime.InitImage "ghcr.io/mrchypark/rhiza-operator@sha256:0e707fc37ebc3517d3f27e075d2b5fbfc3afb3b64e77cfd6d2df6a53b5db56e2") -}}
-{{- fail "guarded profile requires matching official init, embedded writer, Service and BeforeAck policy without SQLSecret" -}}
+{{- $policy := default (dict) $runtime.Policy -}}
+{{- $allowLoss := or (and (hasKey $policy "allowDataLoss") $policy.allowDataLoss) (and (hasKey $policy "AllowDataLoss") $policy.AllowDataLoss) -}}
+{{- if or (ne $runtime.Service .Release.Name) (ne $runtime.WriterImage $writer) $allowLoss -}}
+{{- fail "guarded profile requires matching embedded writer, Service, and allowDataLoss=false" -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

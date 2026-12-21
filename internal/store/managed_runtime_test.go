@@ -110,8 +110,7 @@ func TestManagedAzureStorageBinding(t *testing.T) {
 			t.Setenv("TERNAL_OBJECT_STORE_AZURE_BLOB_ENDPOINT", tc.url)
 			p := operator.V1Alpha2RuntimeProfile{
 				ApplicationProtocol: "rhiza-managed-request-append-only/v1",
-				EmbeddedRuntime:     true,
-				GuardOnly:           &operator.V1Alpha2GuardOnlyProfile{Version: operator.GuardOnlyVersion, Service: "ternal"},
+				Service:             "ternal",
 			}
 			p.Storage.ObjStoreProvider = "azure"
 			p.Storage.ObjStoreBucket = "archive"
@@ -139,8 +138,7 @@ func TestManagedGuardStorageBinding(t *testing.T) {
 	t.Setenv("TERNAL_DATA_ADMIN_TOKEN", strings.Repeat("t", 32))
 	p := operator.V1Alpha2RuntimeProfile{
 		ApplicationProtocol: "rhiza-managed-request-append-only/v1",
-		EmbeddedRuntime:     true,
-		GuardOnly:           &operator.V1Alpha2GuardOnlyProfile{Version: operator.GuardOnlyVersion, Service: "ternal"},
+		Service:             "ternal",
 	}
 	p.Storage.ObjStoreProvider = "s3"
 	p.Storage.ObjStoreBucket = "archive"
@@ -160,7 +158,9 @@ func TestManagedGuardStorageBinding(t *testing.T) {
 			t.Fatal("ordinary chart accepted guarded profile")
 		}
 		ordinary := p
-		ordinary.GuardOnly = nil
+		ordinary.Service = ""
+		ordinary.WriterImage = ""
+		ordinary.Policy = operator.AutoPolicy{}
 		if err := matchManagedStorage(ordinary); err != nil {
 			t.Fatal(err)
 		}
@@ -172,19 +172,20 @@ func TestManagedGuardStorageBinding(t *testing.T) {
 		}
 	})
 	for name, mutate := range map[string]func(*operator.V1Alpha2RuntimeProfile){
-		"wrong service":   func(p *operator.V1Alpha2RuntimeProfile) { p.GuardOnly.Service = "unrelated" },
-		"missing guard":   func(p *operator.V1Alpha2RuntimeProfile) { p.GuardOnly = nil },
+		"wrong service": func(p *operator.V1Alpha2RuntimeProfile) { p.Service = "unrelated" },
+		"missing guard": func(p *operator.V1Alpha2RuntimeProfile) {
+			p.Service = ""
+			p.WriterImage = ""
+			p.Policy = operator.AutoPolicy{}
+		},
 		"physical prefix": func(p *operator.V1Alpha2RuntimeProfile) { p.Storage.ObjStorePrefix += "/generation" },
 		"reused token":    func(p *operator.V1Alpha2RuntimeProfile) { p.Storage.AdminToken = strings.Repeat("t", 32) },
 		"weak token":      func(p *operator.V1Alpha2RuntimeProfile) { p.Storage.AdminToken = "weak" },
 		"async":           func(p *operator.V1Alpha2RuntimeProfile) { p.Storage.ObjStoreDurability = "async" },
-		"reference host":  func(p *operator.V1Alpha2RuntimeProfile) { p.EmbeddedRuntime = false },
-		"SQL secret":      func(p *operator.V1Alpha2RuntimeProfile) { p.GuardOnly.SQLSecret = &operator.V1Alpha2GuardSQLSecret{} },
-		"loss allowed":    func(p *operator.V1Alpha2RuntimeProfile) { p.GuardOnly.Policy.AllowDataLoss = true },
+		"loss allowed":    func(p *operator.V1Alpha2RuntimeProfile) { p.Policy.AllowDataLoss = true },
 	} {
 		t.Run(name, func(t *testing.T) {
-			bad, guard := p, *p.GuardOnly
-			bad.GuardOnly = &guard
+			bad := p
 			mutate(&bad)
 			if err := matchManagedStorage(bad); err == nil {
 				t.Fatal("unsafe managed storage binding accepted")

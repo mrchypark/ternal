@@ -370,7 +370,7 @@ func matchManagedStorage(p operator.V1Alpha2RuntimeProfile) error {
 	c := recoveryStorageFromEnv()
 	// Compare the logical root, not a generation's physical prefix. Rhiza
 	// verifies that prefix against the live assignment and replacement pin.
-	if !p.EmbeddedRuntime || p.ApplicationProtocol != "rhiza-managed-request-append-only/v1" ||
+	if p.ApplicationProtocol != "rhiza-managed-request-append-only/v1" ||
 		s.ObjStoreDurability != "before-ack" || string(s.ObjStoreProvider) != c.Provider ||
 		s.ObjStoreBucket != c.Bucket || s.ObjStorePrefix != c.Prefix ||
 		s.ObjStoreInsecure != c.Insecure || s.ObjStoreRegion != c.Region {
@@ -398,12 +398,12 @@ func matchManagedStorage(p operator.V1Alpha2RuntimeProfile) error {
 	// Offline Helm rendering cannot inspect the private profile. Bind its
 	// guard to the exact Service for which the chart restricts probe traffic.
 	service, guarded := os.LookupEnv("TERNAL_GUARD_SERVICE")
-	if guarded != (p.GuardOnly != nil) || (guarded && (service == "" || service != p.GuardOnly.Service)) {
-		return fmt.Errorf("managed GuardOnly service differs from Ternal configuration")
+	if guarded != p.HasGuardProfile() || (guarded && (service == "" || service != p.Service)) {
+		return fmt.Errorf("managed guard service differs from Ternal configuration")
 	}
-	if p.GuardOnly != nil {
-		if p.GuardOnly.Version != operator.GuardOnlyVersion || p.GuardOnly.SQLSecret != nil || p.GuardOnly.Policy.AllowDataLoss {
-			return fmt.Errorf("managed recovery requires embedded before-ack guard without a SQL Secret")
+	if p.HasGuardProfile() {
+		if p.GuardVersion() != operator.BeforeAckVersion || p.Policy.AllowDataLoss {
+			return fmt.Errorf("managed recovery requires embedded before-ack guard without data loss")
 		}
 		// The SDK authenticates a challenge with the runtime profile's admin
 		// token. It must not also be a Ternal application credential.

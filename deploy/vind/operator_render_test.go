@@ -20,11 +20,11 @@ func TestEmbeddedClusterRender(t *testing.T) {
 	const data = `{
 		"ApplicationProtocol":"rhiza-managed-request-append-only/v1",
 		"EvidenceFormat":"rhiza-managed-request-append-only/v1",
-		"InitImage":"ghcr.io/mrchypark/rhiza-operator@sha256:0e707fc37ebc3517d3f27e075d2b5fbfc3afb3b64e77cfd6d2df6a53b5db56e2",
-		"ProfileSecretName":"ternal-profile","PeerPort":9090,"EmbeddedRuntime":true,
-		"GuardOnly":{"Version":"before-ack-guard-v1","Service":"ternal",
-			"WriterImage":"ghcr.io/mrchypark/ternal@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-			"Policy":{"failureGraceSeconds":60,"cooldownSeconds":600,"maxRecoveriesPerDay":1}},
+		"InitImage":"ghcr.io/mrchypark/rhiza-operator@sha256:ed4dd9d2039653f8ec0c5cac817501b0d571fa1dd6302f712069d589e4c7d941",
+		"ProfileSecretName":"ternal-profile","PeerPort":9090,
+		"Service":"ternal",
+		"WriterImage":"ghcr.io/mrchypark/ternal@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"Policy":{"failureGraceSeconds":60,"cooldownSeconds":600,"maxRecoveriesPerDay":1},
 		"Storage":{"enable_reconfiguration":true,"admin_token":"fixture-only-do-not-use-in-an-actual-deployment",
 			"objstore_provider":"s3","objstore_endpoint":"store.invalid:9000",
 			"objstore_bucket":"archive","objstore_prefix":"managed/fixture","objstore_durability":"before-ack"}
@@ -69,14 +69,14 @@ func TestEmbeddedClusterRender(t *testing.T) {
 	app := pod["containers"].([]map[string]any)[0]
 	guards := 0
 	for _, entry := range app["env"].([]any) {
-		if env, ok := entry.(map[string]any); ok && env["name"] == operator.GenerationGuardEnv && env["value"] == operator.GuardOnlyVersion {
+		if env, ok := entry.(map[string]any); ok && env["name"] == operator.GenerationGuardEnv && env["value"] == operator.BeforeAckVersion {
 			guards++
 		}
 	}
-	if guards != 1 || app["image"] != profile.GuardOnly.WriterImage || s.PersistentVolume != nil {
+	if guards != 1 || app["image"] != profile.WriterImage || s.PersistentVolume != nil {
 		t.Fatal("expected exactly one controller-injected guard and the pinned NoPVC application")
 	}
-	profile.GuardOnly.WriterImage = "example.invalid/untrusted@sha256:" + strings.Repeat("b", 64)
+	profile.WriterImage = "example.invalid/untrusted@sha256:" + strings.Repeat("b", 64)
 	if _, err := operator.V1Alpha2ManagedSQLPodSpec(ref, profile, s.Workload.PodTemplate.Spec.Containers, s.RuntimeProfileRef.Key); err == nil {
 		t.Fatal("guard accepted a different writer image")
 	}

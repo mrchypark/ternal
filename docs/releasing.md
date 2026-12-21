@@ -19,7 +19,7 @@ The input selects the inventory; it does not create a tag. Before tagging,
 check that the newest successful candidate for the exact commit has the
 intended inventory.
 
-Include the [Rhiza v0.41.1 greenfield requirements](rhiza-ha.md) in the release
+Include the [Rhiza v0.49.2 greenfield requirements](rhiza-ha.md) in the release
 notes. Use a fresh Local directory or a new cluster with an unused archive
 prefix. In-place and rolling upgrades and physical restores from previous
 releases are unsupported. Preserve the original data, archive and identity;
