@@ -18,10 +18,10 @@ helm template ternal "$root/deploy/helm/ternal" --namespace fixture --show-only 
   --set operator.enabled=true,operator.guardOnly=true,operator.automaticRecovery=A,operator.runtimeProfileSecret=ternal-profile >"$tmp/helm"
 yq -o=json . "$tmp/helm" >"$tmp/cr"
 jq -n --arg image "$img" '{kind:"Secret",immutable:true,metadata:{name:"ternal-profile",namespace:"fixture"},data:{"runtime.json":({
-  EmbeddedRuntime:true, InitImage:"ghcr.io/mrchypark/rhiza-operator@sha256:0e707fc37ebc3517d3f27e075d2b5fbfc3afb3b64e77cfd6d2df6a53b5db56e2",
+  InitImage:"ghcr.io/mrchypark/rhiza-operator@sha256:ed4dd9d2039653f8ec0c5cac817501b0d571fa1dd6302f712069d589e4c7d941",
   ApplicationProtocol:"rhiza-managed-request-append-only/v1",EvidenceFormat:"rhiza-managed-request-append-only/v1",
-  PeerPort:9090,ProfileSecretName:"ternal-profile", GuardOnly:{Version:"before-ack-guard-v1",Service:"ternal",WriterImage:$image,
-    Policy:{failureGraceSeconds:60,cooldownSeconds:600,maxRecoveriesPerDay:1}},
+  PeerPort:9090,ProfileSecretName:"ternal-profile",Service:"ternal",WriterImage:$image,
+  Policy:{failureGraceSeconds:60,cooldownSeconds:600,maxRecoveriesPerDay:1},
   Storage:{enable_reconfiguration:true,admin_token:"test-non-disclosure-long-credential-fixture-only",
     objstore_provider:"s3",objstore_endpoint:"store.invalid:9000",objstore_bucket:"archive",
     objstore_prefix:"managed/fixture",objstore_durability:"before-ack"}}|tojson|@base64)}}' >"$tmp/profile"
@@ -44,11 +44,12 @@ if render "$tmp/profile" wrong-operator >"$tmp/partial" 2>/dev/null || test -s "
     echo "operator overlay failure did not fail closed" >&2
     exit 1
 fi
-for change in '.immutable=false' '.metadata.name="alternate"' '.data["runtime.json"] |= (@base64d|fromjson|.InitImage="untrusted"|tojson|@base64)' '.data["runtime.json"] |= (@base64d|fromjson|.GuardOnly.WriterImage="untrusted"|tojson|@base64)' \
+for change in '.immutable=false' '.metadata.name="alternate"' '.data["runtime.json"] |= (@base64d|fromjson|.InitImage="untrusted"|tojson|@base64)' '.data["runtime.json"] |= (@base64d|fromjson|.WriterImage="untrusted"|tojson|@base64)' \
     '.data["runtime.json"] |= (@base64d|fromjson|.PeerPort=3000|tojson|@base64)' \
     '.data["runtime.json"] |= (@base64d|fromjson|.Storage.objstore_durability="async"|tojson|@base64)' \
     '.data["runtime.json"] |= (@base64d|fromjson|del(.Storage.objstore_durability)|tojson|@base64)' \
-    '.data["runtime.json"] |= (@base64d|fromjson|.GuardOnly.SQLSecret=null|tojson|@base64)' \
+    '.data["runtime.json"] |= (@base64d|fromjson|.EmbeddedRuntime=true|tojson|@base64)' \
+    '.data["runtime.json"] |= (@base64d|fromjson|.GuardOnly={}|tojson|@base64)' \
     '.data["runtime.json"] |= (@base64d|fromjson|.Unsupported=true|tojson|@base64)'; do
     jq "$change" "$tmp/profile" >"$tmp/bad"
     if render "$tmp/bad" >"$tmp/partial" 2>"$tmp/error" || test -s "$tmp/partial" || grep -q test-non-disclosure "$tmp/error"; then

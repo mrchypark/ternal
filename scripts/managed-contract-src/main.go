@@ -53,19 +53,23 @@ func derive(in input) (contract, bool) {
 	}
 	raw := secret.Data[key.Key]
 	p, err := operator.DecodeV1Alpha2RuntimeProfile(bytes.NewReader(raw))
-	if err != nil || p.ProfileSecretName != key.Name || p.ApplicationProtocol != s.ApplicationProtocol || !p.EmbeddedRuntime ||
-		p.GuardOnly == nil || p.GuardOnly.Version != operator.GuardOnlyVersion || p.GuardOnly.Service != ref.Name {
-		return contract{}, false
-	}
-	// Even an explicit null is not a supported reference-host credential here.
-	var shape struct {
-		GuardOnly struct{ SQLSecret json.RawMessage }
-	}
-	if json.Unmarshal(raw, &shape) != nil || shape.GuardOnly.SQLSecret != nil {
+	if err != nil || p.ProfileSecretName != key.Name || p.ApplicationProtocol != s.ApplicationProtocol ||
+		!p.HasGuardProfile() || p.GuardVersion() != operator.BeforeAckVersion || p.Service != ref.Name ||
+		p.Policy.AllowDataLoss || p.Storage.ObjStoreDurability != "before-ack" {
 		return contract{}, false
 	}
 	containers := s.Workload.PodTemplate.Spec.Containers
-	if len(containers) != 1 || p.GuardOnly.WriterImage != containers[0].Image {
+	if len(containers) != 1 || p.WriterImage != containers[0].Image {
+		return contract{}, false
+	}
+	peerPortOK := false
+	for _, port := range containers[0].Ports {
+		if port.Name == "peer-quic" && int(port.ContainerPort) == p.PeerPort {
+			peerPortOK = true
+			break
+		}
+	}
+	if !peerPortOK {
 		return contract{}, false
 	}
 	build := func(ref operator.V1Alpha2ClusterRef) ([]map[string]any, []any, bool) {
