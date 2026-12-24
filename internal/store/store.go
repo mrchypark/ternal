@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -1028,6 +1029,32 @@ func nowUnix() int64 {
 	return time.Now().Unix()
 }
 
+var (
+	ErrValidation = errors.New("validation error")
+	ErrConflict   = errors.New("conflict")
+)
+
+func validatePolicy(p NewPolicy) error {
+	if strings.TrimSpace(p.Name) == "" {
+		return fmt.Errorf("%w: policy name is required", ErrValidation)
+	}
+	if strings.TrimSpace(p.Principal) == "" {
+		return fmt.Errorf("%w: policy principal is required", ErrValidation)
+	}
+	if strings.TrimSpace(p.HostSelector) == "" {
+		return fmt.Errorf("%w: policy host_selector is required", ErrValidation)
+	}
+	if len(p.SSHUsers) == 0 {
+		return fmt.Errorf("%w: policy ssh_users must contain at least one user", ErrValidation)
+	}
+	for _, u := range p.SSHUsers {
+		if strings.TrimSpace(u) == "" {
+			return fmt.Errorf("%w: policy ssh_users must not contain empty entries", ErrValidation)
+		}
+	}
+	return nil
+}
+
 func (s *Store) CreateHost(ctx context.Context, h NewHost, actor string) (*core.Host, error) {
 	unlock, ok := s.acquireWrite(ctx)
 	if !ok {
@@ -1043,10 +1070,10 @@ func (s *Store) CreateHost(ctx context.Context, h NewHost, actor string) (*core.
 		h.SSHUser = "root"
 	}
 	if !core.ValidHostName(h.Name) {
-		return nil, fmt.Errorf("invalid host name")
+		return nil, fmt.Errorf("%w: invalid host name", ErrValidation)
 	}
 	if !core.ValidSSHUser(h.SSHUser) {
-		return nil, fmt.Errorf("invalid ssh user")
+		return nil, fmt.Errorf("%w: invalid ssh user", ErrValidation)
 	}
 	if h.SSHPort == 0 {
 		h.SSHPort = 22
@@ -1122,11 +1149,17 @@ func (s *Store) UpdateHost(ctx context.Context, id string, h NewHost, actor stri
 	if actor == "" {
 		return fmt.Errorf("audit actor is required")
 	}
+	if h.SSHUser == "" {
+		h.SSHUser = "root"
+	}
+	if h.SSHPort == 0 {
+		h.SSHPort = 22
+	}
 	if !core.ValidHostName(h.Name) {
-		return fmt.Errorf("invalid host name")
+		return fmt.Errorf("%w: invalid host name", ErrValidation)
 	}
 	if !core.ValidSSHUser(h.SSHUser) {
-		return fmt.Errorf("invalid ssh user")
+		return fmt.Errorf("%w: invalid ssh user", ErrValidation)
 	}
 	tagsJSON, _ := json.Marshal(h.Tags)
 	now := nowUnix()
@@ -1173,6 +1206,9 @@ func (s *Store) CreatePolicy(ctx context.Context, p NewPolicy, actor string) (*c
 	defer unlock()
 	if actor == "" {
 		return nil, fmt.Errorf("audit actor is required")
+	}
+	if err := validatePolicy(p); err != nil {
+		return nil, err
 	}
 	id := newID()
 	now := nowUnix()
@@ -1223,6 +1259,9 @@ func (s *Store) UpdatePolicy(ctx context.Context, id string, p NewPolicy, actor 
 	if actor == "" {
 		return fmt.Errorf("audit actor is required")
 	}
+	if err := validatePolicy(p); err != nil {
+		return err
+	}
 	sshUsersJSON, _ := json.Marshal(p.SSHUsers)
 	now := nowUnix()
 	const changed = ` WHERE id=? AND (name IS NOT ? OR principal IS NOT ? OR host_selector IS NOT ? OR ssh_users IS NOT ? OR expires_at IS NOT ?)`
@@ -1258,10 +1297,9 @@ func (s *Store) CreateSSHKey(ctx context.Context, userID, publicKey, fingerprint
 	defer unlock()
 	id := newID()
 	now := nowUnix()
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO ssh_keys (id, user_id, public_key, fingerprint, created_at) VALUES (?, ?, ?, ?, ?)`,
-		id, userID, publicKey, fingerprint, now,
-	)
+	_, err := s.db.ExecTransactionResult(ctx,
+		rhiza.SQLStatement{SQL: `INSERT INTO ssh_keys (id, user_id, public_key, fingerprint, created_at) VALUES (?, ?, ?, ?, ?)`, Args: []any{id, userID, publicKey, fingerprint, now}},
+		rhiza.SQLStatement{SQL: `INSERT INTO audit_events (id, action, resource, resource_id, user_id, created_at) VALUES (?, 'ssh_key.created', 'ssh_key', ?, ?, ?)`, Args: []any{newID(), id, userID, now}})
 	if err != nil {
 		return nil, err
 	}
@@ -1531,16 +1569,16 @@ func (s *Store) DeleteSSHKeyForUser(ctx context.Context, id, userID string, admi
 		return false, ctx.Err()
 	}
 	defer unlock()
-	statement := `DELETE FROM ssh_keys WHERE id = ? AND user_id = ?`
-	args := []any{id, userID}
 	if admin {
 		response, err := s.db.ExecTransactionResult(ctx,
 			rhiza.SQLStatement{SQL: `INSERT INTO audit_events (id, action, resource, resource_id, user_id, created_at) SELECT ?, 'ssh_key.deleted', 'ssh_key', ?, ?, ? FROM ssh_keys WHERE id=?`, Args: []any{newID(), id, userID, nowUnix(), id}},
 			rhiza.SQLStatement{SQL: `DELETE FROM ssh_keys WHERE id = ?`, Args: []any{id}})
 		return response.RowsAffected >= 1, err
 	}
-	response, err := s.db.ExecContext(ctx, statement, args...)
-	return response.RowsAffected == 1, err
+	response, err := s.db.ExecTransactionResult(ctx,
+		rhiza.SQLStatement{SQL: `INSERT INTO audit_events (id, action, resource, resource_id, user_id, created_at) SELECT ?, 'ssh_key.deleted', 'ssh_key', ?, ?, ? FROM ssh_keys WHERE id = ? AND user_id = ?`, Args: []any{newID(), id, userID, nowUnix(), id, userID}},
+		rhiza.SQLStatement{SQL: `DELETE FROM ssh_keys WHERE id = ? AND user_id = ?`, Args: []any{id, userID}})
+	return response.RowsAffected >= 1, err
 }
 
 // RecordPolicyDenied records a decision made for an authenticated caller. It is

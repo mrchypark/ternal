@@ -216,6 +216,8 @@ func (s *Server) Router() http.Handler {
 		r.With(auth.RequireCSRF).Delete("/{id}", s.handleDeleteDevice)
 	})
 
+	r.With(auth.RequireAuth, auth.RequireAdmin(s.auth.AdminGroup)).Get("/audit", s.handleListAuditEvents)
+
 	r.Route("/agents", func(r chi.Router) {
 		r.Post("/heartbeat", s.handleHeartbeat)
 		r.Get("/authorized-keys", s.handleAgentAuthorizedKeys)
@@ -453,12 +455,12 @@ func publicHosts(hosts []core.Host) []publicHost {
 func (s *Server) handleCreateHost(w http.ResponseWriter, r *http.Request) {
 	var h store.NewHost
 	if err := json.NewDecoder(r.Body).Decode(&h); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
 	created, err := s.store.CreateHost(r.Context(), h, auth.GetAuth(r).User.PrincipalID())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeStoreError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, created)
@@ -509,11 +511,11 @@ func (s *Server) handleUpdateHost(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var h store.NewHost
 	if err := json.NewDecoder(r.Body).Decode(&h); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
 	if err := s.store.UpdateHost(r.Context(), id, h, auth.GetAuth(r).User.PrincipalID()); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeStoreError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -537,15 +539,28 @@ func (s *Server) handleListPolicies(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, policies)
 }
 
+func validatePolicyRequest(p store.NewPolicy) error {
+	for _, u := range p.SSHUsers {
+		if !core.ValidSSHUser(u) {
+			return fmt.Errorf("invalid ssh user %q", u)
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
 	var p store.NewPolicy
 	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+	if err := validatePolicyRequest(p); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	created, err := s.store.CreatePolicy(r.Context(), p, auth.GetAuth(r).User.PrincipalID())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeStoreError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, created)
@@ -555,11 +570,15 @@ func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var p store.NewPolicy
 	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+	if err := validatePolicyRequest(p); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := s.store.UpdatePolicy(r.Context(), id, p, auth.GetAuth(r).User.PrincipalID()); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeStoreError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -623,7 +642,11 @@ func (s *Server) handleIssueSSHCommand(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	if device == nil || device.State == "revoked" {
+	if device == nil {
+		writeError(w, http.StatusConflict, "host has no enrolled device")
+		return
+	}
+	if device.State == "revoked" {
 		writeError(w, http.StatusNotFound, "host not found")
 		return
 	}
@@ -755,15 +778,6 @@ func (s *Server) handleIssueRelayGrant(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "host not found")
 		return
 	}
-	device, err := s.store.GetDeviceByHostID(r.Context(), host.ID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal server error")
-		return
-	}
-	if device == nil || device.State == "revoked" {
-		writeError(w, http.StatusNotFound, "host not found")
-		return
-	}
 	if !identity.IsAdmin {
 		policies, err := s.store.ListPolicies(r.Context())
 		if err != nil {
@@ -793,6 +807,19 @@ func (s *Server) handleIssueRelayGrant(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "host not found")
 			return
 		}
+	}
+	device, err := s.store.GetDeviceByHostID(r.Context(), host.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	if device == nil {
+		writeError(w, http.StatusConflict, "host has no enrolled device")
+		return
+	}
+	if device.State == "revoked" {
+		writeError(w, http.StatusNotFound, "host not found")
+		return
 	}
 	grant, err := s.store.CreateRelayAccessGrant(r.Context(), req.HostID, strings.ToLower(req.ClientEndpointID), identity.User.PrincipalID(), 300)
 	if err != nil {
@@ -1264,6 +1291,30 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 		v = []interface{}{}
 	}
 	json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) handleListAuditEvents(w http.ResponseWriter, r *http.Request) {
+	events, err := s.store.ListAuditEvents(r.Context(), 100)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, events)
+}
+
+func writeStoreError(w http.ResponseWriter, err error) {
+	lower := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, store.ErrValidation):
+		msg := strings.TrimPrefix(err.Error(), store.ErrValidation.Error()+": ")
+		writeError(w, http.StatusBadRequest, msg)
+	case errors.Is(err, store.ErrConflict),
+		strings.Contains(lower, "unique constraint"),
+		strings.Contains(lower, "duplicate"):
+		writeError(w, http.StatusConflict, "resource already exists")
+	default:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {

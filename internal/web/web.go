@@ -23,7 +23,45 @@ import (
 //go:embed static/* templates/*.html
 var assets embed.FS
 
-var templates = template.Must(template.Must(ui.NewTemplates()).Funcs(template.FuncMap{"role": role}).ParseFS(assets, "templates/*.html"))
+// ternalPalette binds Ternal's CI/BI (deep slate navy from the wordmark/cube
+// and signal terminal green from the ">_" mark) directly into elysdui tokens.
+func ternalPalette() ui.BrandPalette {
+	p := ui.BrandGreenPalette()
+	p.Name = "ternal"
+	p.Light.Paper = "#f5f8f6"
+	p.Light.Surface = "#ffffff"
+	p.Light.Sidebar = "#edf3ef"
+	p.Light.Ink = "#0f1d2b"
+	p.Light.Muted = "#475569"
+	p.Light.Line = "#d1ddd6"
+	p.Light.Border = "#64748b"
+	p.Light.Accent = "#15803d"
+	p.Light.AccentHover = "#166534"
+	p.Light.AccentTint = "#e6f4ea"
+	p.Light.OnAccent = "#ffffff"
+	p.Light.Focus = "#15803d"
+	p.Dark.Paper = "#0b1219"
+	p.Dark.Surface = "#111b24"
+	p.Dark.Sidebar = "#0d161f"
+	p.Dark.Ink = "#eef4f8"
+	p.Dark.Muted = "#94a3b8"
+	p.Dark.Line = "#223241"
+	p.Dark.Border = "#475569"
+	p.Dark.Accent = "#4ade80"
+	p.Dark.AccentHover = "#22c55e"
+	p.Dark.AccentTint = "rgba(74, 222, 128, 0.14)"
+	p.Dark.OnAccent = "#07170d"
+	p.Dark.Focus = "#4ade80"
+	return p
+}
+
+var brandTheme = ternalPalette()
+
+var templates = template.Must(template.Must(ui.NewTemplates()).Funcs(template.FuncMap{
+	"role":     role,
+	"roleTone": roleTone,
+	"rowCount": rowCount,
+}).ParseFS(assets, "templates/*.html"))
 
 type Server struct{ store *store.Store }
 
@@ -34,10 +72,16 @@ func Assets() http.Handler {
 	if err != nil {
 		panic(err)
 	}
+	brandCSS := []byte(ui.BrandThemeCSS(brandTheme))
 	mux := http.NewServeMux()
 	if err := ui.BindAssets(mux); err != nil {
 		panic(err)
 	}
+	mux.HandleFunc("GET /assets/brand.css", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		_, _ = w.Write(brandCSS)
+	})
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServer(http.FS(root))))
 	return mux
 }
@@ -65,7 +109,10 @@ func newRow(cells ...string) row {
 func (s *Server) Index(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Add("Vary", "HX-Request")
-	data := pageData{Identity: auth.GetAuth(r), View: r.URL.Query().Get("view")}
+	data := pageData{
+		Identity: auth.GetAuth(r),
+		View:     r.URL.Query().Get("view"),
+	}
 	if data.View == "" {
 		data.View = "hosts"
 	}
@@ -171,21 +218,21 @@ func newTable(id, caption, empty string, headers ...string) tableData {
 }
 
 func hostsTable(items []core.Host) tableData {
-	table := newTable("hosts-table", "Registered SSH hosts", "No hosts registered yet.", "Name", "Status", "User", "Port", "Endpoint", "Last seen")
+	table := newTable("hosts-table", "Registered SSH hosts", "No hosts registered yet. Enroll a device or create a host via API.", "Name", "Status", "User", "Port", "Endpoint", "Last seen")
 	for _, item := range items {
 		table.Rows = append(table.Rows, newRow(item.Name, status(item.Status), item.SSHUser, strconv.Itoa(int(item.SSHPort)), short(item.EndpointID), formatUnix(item.LastSeen)))
 	}
 	return table
 }
 func keysTable(items []store.SshKey) tableData {
-	table := newTable("keys-table", "Registered SSH public keys", "No SSH keys registered yet.", "Fingerprint", "Public key", "Created")
+	table := newTable("keys-table", "Registered SSH public keys", "No SSH keys registered yet. Run: ternalctl submit-key ~/.ssh/id_ed25519.pub", "Fingerprint", "Public key", "Created")
 	for _, item := range items {
 		table.Rows = append(table.Rows, newRow(short(item.Fingerprint), short(item.PublicKey), formatTime(item.CreatedAt)))
 	}
 	return table
 }
 func policiesTable(items []core.Policy) tableData {
-	table := newTable("policies-table", "Organization access policies", "No policies configured yet.", "Name", "Principal", "Host selector", "SSH users", "Expires")
+	table := newTable("policies-table", "Organization access policies", "No policies configured yet. Create a policy via POST /policies.", "Name", "Principal", "Host selector", "SSH users", "Expires")
 	for _, item := range items {
 		table.Rows = append(table.Rows, newRow(item.Name, item.Principal, item.HostSelector, strings.Join(item.SSHUsers, ", "), formatUnix(item.ExpiresAt)))
 	}
@@ -258,4 +305,18 @@ func role(identity *auth.AuthContext) string {
 		return "Administrator"
 	}
 	return "User"
+}
+
+func roleTone(identity *auth.AuthContext) string {
+	if identity.IsAdmin {
+		return "default"
+	}
+	return "secondary"
+}
+
+func rowCount(rows []row) string {
+	if len(rows) == 1 {
+		return "1 item"
+	}
+	return strconv.Itoa(len(rows)) + " items"
 }

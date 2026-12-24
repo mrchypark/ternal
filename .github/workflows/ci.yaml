@@ -62,7 +62,7 @@ jobs:
           sh deploy/security/managed-trustguard.test.sh
           sh deploy/security/managed-controller.test.sh
           test -z "$(gofmt -l cmd internal)"
-          go vet ./...
+          go vet -tags s3,gcs,azure ./...
           "$(go env GOPATH)/bin/actionlint" -shellcheck '' -pyflakes ''
 
       - name: Rebuild pinned frontend assets
@@ -72,15 +72,15 @@ jobs:
 
       - name: Test and build Go binaries
         run: |
-          go test -race -count=1 -timeout=10m ./...
+          go test -tags s3,gcs,azure -race -count=1 -timeout=10m ./...
           mkdir -p dist/bin
-          go build -trimpath -o dist/bin/ternal-api ./cmd/ternal-api
+          go build -tags s3,gcs,azure -trimpath -o dist/bin/ternal-api ./cmd/ternal-api
           go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl
           go build -trimpath -o dist/bin/ternal-agent ./cmd/ternal-agent
           for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "dist/bin/ternal-api-linux-$arch" ./cmd/ternal-api
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -tags s3,gcs,azure -trimpath -o "dist/bin/ternal-api-linux-$arch" ./cmd/ternal-api
             printf 'linux/%s CGO_ENABLED=0 ternal-api build PASS\n' "$arch"
-            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "dist/bin/ternal-anchor-linux-$arch" ./cmd/ternal-anchor
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -tags s3,gcs,azure -trimpath -o "dist/bin/ternal-anchor-linux-$arch" ./cmd/ternal-anchor
             printf 'linux/%s CGO_ENABLED=0 ternal-anchor build PASS\n' "$arch"
           done
 
@@ -205,8 +205,8 @@ jobs:
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           grep -Fx "provider=$PROVIDER suite=normal PASS" "$log"
           grep -Fx "provider=$PROVIDER suite=race PASS" "$log"
-          grep -Fx "provider=$PROVIDER restore=v0.49.2 mode=warm PASS" "$log"
-          grep -Fx "provider=$PROVIDER restore=v0.49.2 mode=cold PASS" "$log"
+          grep -Fx "provider=$PROVIDER restore=v0.51.1 mode=warm PASS" "$log"
+          grep -Fx "provider=$PROVIDER restore=v0.51.1 mode=cold PASS" "$log"
 
       - name: Verify provider resources were removed
         if: ${{ always() }}
