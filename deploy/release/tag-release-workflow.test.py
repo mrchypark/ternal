@@ -75,9 +75,9 @@ if re.search(r"(?m)^    (?:needs|if|continue-on-error):", test_source):
 for required in (
     "./scripts/check-public-config.sh",
     "sh scripts/check-public-config.test.sh",
-    "go vet ./...",
+    "go vet -tags s3,gcs,azure ./...",
     "./frontend/build.sh",
-    "go test -race -count=1 -timeout=10m ./...",
+    "go test -tags s3,gcs,azure -race -count=1 -timeout=10m ./...",
     "sh deploy/release/qualify-native-archives.test.sh",
     "sh deploy/vind/helm-render-check.sh",
     'docker build --tag "$image" --label "ternal.probe.owner=$owner" .',

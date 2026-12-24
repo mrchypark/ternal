@@ -15,10 +15,10 @@ done
 git diff --exit-code -- internal/web/static
 ./scripts/check-public-config.sh
 test -z "$(gofmt -l cmd internal)"
-go test -race -count=1 -timeout=10m ./...
-go vet ./...
+go test -tags s3,gcs,azure -race -count=1 -timeout=10m ./...
+go vet -tags s3,gcs,azure ./...
 mkdir -p dist/bin
-go build -trimpath -o dist/bin/ternal-api ./cmd/ternal-api
+go build -tags s3,gcs,azure -trimpath -o dist/bin/ternal-api ./cmd/ternal-api
 go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl
 go build -trimpath -o dist/bin/ternal-agent ./cmd/ternal-agent
 

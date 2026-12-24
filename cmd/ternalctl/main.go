@@ -56,6 +56,11 @@ func main() {
 		printUsage()
 		os.Exit(1)
 	}
+	switch os.Args[1] {
+	case "-h", "--help", "help":
+		printUsage()
+		return
+	}
 	if os.Args[1] == "transport-identity" {
 		id, err := transportIdentity(os.Args[2:])
 		if err != nil {
@@ -267,22 +272,35 @@ func developmentHeadersAllowed(apiURL string) bool {
 func printUsage() {
 	fmt.Println("usage: ternalctl <command> [<args>]")
 	fmt.Println("")
-	fmt.Println("commands:")
-	fmt.Println("  login          Login via OIDC device flow")
-	fmt.Println("  logout         Revoke and clear session")
-	fmt.Println("  whoami         Show current user")
-	fmt.Println("  hosts          List accessible hosts")
-	fmt.Println("  ssh <host>     Connect to host")
-	fmt.Println("  ssh-config     Print SSH config")
-	fmt.Println("  submit-key     Submit SSH public key")
-	fmt.Println("  endpoint       Show endpoint discovery")
-	fmt.Println("  proxy          SSH ProxyCommand handler")
-	fmt.Println("  transport-identity [--key-dir DIR]  Print the persistent transport endpoint ID")
-	fmt.Println("  transport-proxy ENDPOINT [route-args...]  Connect without requesting a grant")
-	fmt.Println("  known-host-key KnownHostsCommand handler")
-	fmt.Println("  prepare-members <cluster-id>")
-	fmt.Println("                 Write HA member credentials read on stdin as the")
-	fmt.Println("                 JSON member list that carries each public key")
+	fmt.Println("user commands:")
+	fmt.Println("  login              Login via OIDC device flow")
+	fmt.Println("  logout             Revoke and clear session")
+	fmt.Println("  whoami             Show current user")
+	fmt.Println("  hosts              List accessible hosts")
+	fmt.Println("  ssh <host>         Connect to host")
+	fmt.Println("  ssh-config         Print OpenSSH client config")
+	fmt.Println("  submit-key <path>  Register an SSH public key (.pub)")
+	fmt.Println("  endpoint <host>    Show endpoint discovery info")
+	fmt.Println("")
+	fmt.Println("internal / plumbing commands:")
+	fmt.Println("  proxy <host> <endpoint:port> [route-args...]  SSH ProxyCommand handler")
+	fmt.Println("  known-host-key <fingerprint> ...              KnownHostsCommand handler")
+	fmt.Println("  transport-identity [--key-dir DIR]            Print persistent transport endpoint ID")
+	fmt.Println("  transport-proxy ENDPOINT [route-args...]      Connect without requesting a grant")
+	fmt.Println("  prepare-members <cluster-id>                  Derive HA member public keys from stdin")
+	fmt.Println("")
+	fmt.Println("environment:")
+	fmt.Printf("  TERNAL_API_URL        Ternal API base URL (default %s)\n", defaultAPIURL)
+	fmt.Println("  TERNAL_TRANSPORT_BIN  Path to the pigeons transport binary")
+}
+
+func requireSession(apiURL string) *Session {
+	session, err := loadSession()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "not logged in (%v); run 'ternalctl login' (TERNAL_API_URL=%s)\n", err, apiURL)
+		os.Exit(1)
+	}
+	return session
 }
 
 func cmdLogin(client *http.Client, apiURL string) {
@@ -407,11 +425,7 @@ func logout(client *http.Client, apiURL string) error {
 }
 
 func cmdWhoami(client *http.Client, apiURL string) {
-	session, err := loadSession()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "not logged in\n")
-		os.Exit(1)
-	}
+	session := requireSession(apiURL)
 
 	req, _ := http.NewRequest("GET", apiURL+"/auth/session", nil)
 	addSession(req, session)
@@ -442,11 +456,7 @@ func cmdWhoami(client *http.Client, apiURL string) {
 }
 
 func cmdHosts(client *http.Client, apiURL string) {
-	session, err := loadSession()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "not logged in\n")
-		os.Exit(1)
-	}
+	session := requireSession(apiURL)
 
 	req, _ := http.NewRequest("GET", apiURL+"/hosts", nil)
 	addSession(req, session)
@@ -571,29 +581,32 @@ func cmdSSHConfig(client *http.Client, apiURL string) {
 		fmt.Fprintf(os.Stderr, "could not resolve ternalctl: %v\n", err)
 		os.Exit(1)
 	}
-	if configs, ok := result["configs"].([]interface{}); ok {
+	if configs, ok := result["configs"].([]interface{}); ok && len(configs) > 0 {
 		for _, c := range configs {
 			fmt.Println(rewriteCTLPath(fmt.Sprint(c), executable))
 			fmt.Println()
 		}
+	} else {
+		fmt.Fprintln(os.Stderr, "No SSH-ready hosts found.")
 	}
 }
 
 func cmdSubmitKey(client *http.Client, apiURL, keyPath string) {
-	_, err := loadSession()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "not logged in\n")
-		os.Exit(1)
-	}
+	requireSession(apiURL)
 
 	keyData, err := os.ReadFile(keyPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error reading key: %v\n", err)
 		os.Exit(1)
 	}
+	trimmed := strings.TrimSpace(string(keyData))
+	if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(trimmed)); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %s is not a valid OpenSSH public key (refusing to upload private or malformed keys)\n", keyPath)
+		os.Exit(1)
+	}
 
 	_, err = postJSON(client, apiURL+"/ssh-keys", map[string]string{
-		"public_key": strings.TrimSpace(string(keyData)),
+		"public_key": trimmed,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -603,11 +616,7 @@ func cmdSubmitKey(client *http.Client, apiURL, keyPath string) {
 }
 
 func cmdEndpoint(client *http.Client, apiURL, hostName string) {
-	session, err := loadSession()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "not logged in\n")
-		os.Exit(1)
-	}
+	session := requireSession(apiURL)
 
 	hosts, err := listHosts(client, apiURL, session)
 	if err != nil {

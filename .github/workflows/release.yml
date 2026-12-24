@@ -101,8 +101,8 @@ jobs:
           ./frontend/build.sh
           git diff --exit-code -- internal/web/static
           test -z "$(gofmt -l cmd internal)"
-          go test -race -count=1 -timeout=10m ./...
-          go vet ./...
+          go test -tags s3,gcs,azure -race -count=1 -timeout=10m ./...
+          go vet -tags s3,gcs,azure ./...
           python3 deploy/release/tag-release-workflow.test.py
           python3 deploy/security/render_trustguard_test.py
           sh deploy/vind/helm-render-check.sh
@@ -391,7 +391,7 @@ jobs:
           if [ "$GITHUB_REF_NAME" = v0.3.26 ]; then
             notes=(--notes "Linux and macOS CLI only; Linux agents. Windows packages omitted for v0.3.26 only. Rhiza v0.39.2 requires a fresh Local directory or new cluster with an unused archive prefix. No in-place or rolling upgrades or physical restores from prior releases. Preserve previous data and identity. See https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/rhiza-ha.md")
           else
-            notes=(--notes "Rhiza v0.49.2 requires a fresh Local directory or new cluster with an unused archive prefix. No in-place or rolling upgrades or physical restores from prior releases. Preserve previous data and identity. See https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/rhiza-ha.md")
+            notes=(--notes "Rhiza v0.51.1 requires a fresh Local directory or new cluster with an unused archive prefix. No in-place or rolling upgrades or physical restores from prior releases. Preserve previous data and identity. See https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/rhiza-ha.md")
           fi
           gh release create "$GITHUB_REF_NAME" release/* \
             --verify-tag --draft --generate-notes --title "$GITHUB_REF_NAME" "${prerelease[@]}" "${notes[@]}"

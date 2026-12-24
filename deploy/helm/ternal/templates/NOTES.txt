@@ -42,10 +42,10 @@ DATA MODE: {{ default "standalone" .Values.data.mode }}
 {{- end }}
 {{- if eq (default "standalone" .Values.data.mode) "ha" }}
 {{- if .Values.operator.enabled }}
-  The separately installed official Rhiza v0.49.2 Operator owns the embedded
+  The separately installed official Rhiza v0.51.1 Operator owns the embedded
   Deployment, its three initial voters, identity handoff, membership and PDB.
   Confirm before-ack in the external flattened runtime profile.
-  Check status.appliedVoterCount and /ready. Do not scale or replace Pods by hand.
+  Check `kubectl get rhizacluster` status/readiness and `/ready`. Do not scale or replace Pods by hand.
 {{- if .Values.operator.guardOnly }}
   GuardOnly: recovery mode {{ .Values.operator.automaticRecovery }}. Verify the
   embedded-guard-armed annotation for automatic recovery. No recovery chaining.
@@ -81,6 +81,12 @@ DATA SAFETY WARNING:
 
 Required secrets (create this Secret outside Helm without kubectl apply, then
 reference it by name so values are not copied into Helm release history):
+  Keys: TERNAL_SESSION_KEY, TERNAL_OIDC_CLIENT_SECRET, TERNAL_DATA_ADMIN_TOKEN
+        (plus TERNAL_RELAY_ACCESS_TOKEN when transport.managedRelay.enabled=true)
+  kubectl create secret generic ternal-runtime \
+    --from-literal=TERNAL_SESSION_KEY=... \
+    --from-literal=TERNAL_OIDC_CLIENT_SECRET=... \
+    --from-literal=TERNAL_DATA_ADMIN_TOKEN=...
   helm upgrade --install {{ .Release.Name }} deploy/helm/ternal \
     --set image.tag=... \
     --set-string secrets.existingSecret=ternal-runtime
