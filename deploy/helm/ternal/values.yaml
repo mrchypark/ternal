@@ -163,6 +163,20 @@ goauthy:
 session:
   ttlSeconds: 3600
 
+# Web portal UI toggle. Set false for headless API-only deployments (pair with
+# the `headless` Dockerfile target to omit all UI assets from the image).
+ui:
+  enabled: true
+
+# Authorization engine configuration.
+# - builtin: evaluate local SQL policies and oidc.adminGroup (default)
+# - external: delegate admin and host/SSH authorization decisions to an external
+#   HTTP Policy Decision Point (OPA or custom webhook, HTTPS outside loopback).
+authz:
+  mode: builtin
+  url: ""
+  timeoutSeconds: 5
+
 transport:
   relayUrls: ""
   extraRelayUrls: ""

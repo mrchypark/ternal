@@ -132,6 +132,14 @@ if re.search(r"(?m)^\s*(?:if|continue-on-error):", probe):
 
 for required in (
     "IMAGE_NAME: ghcr.io/mrchypark/ternal",
+    "HEADLESS_IMAGE_NAME: ghcr.io/mrchypark/ternal-headless",
+    "target: headless",
+    "${{ env.HEADLESS_IMAGE_NAME }}:${{ github.ref_name }}",
+    "${{ env.HEADLESS_IMAGE_NAME }}:sha-${{ github.sha }}",
+    "headless-image-digest.txt",
+    "headless-sbom-amd64.spdx.json",
+    "headless-sbom-arm64.spdx.json",
+    "headless-signature-verification.json",
     "actions: read",
     "packages: write",
     "id-token: write",
@@ -176,6 +184,9 @@ for required in (
 release_tag = "${{ env.IMAGE_NAME }}:${{ github.ref_name }}"
 if workflow.index(release_tag) < workflow.index("cosign verify"):
     raise SystemExit("release tag must be promoted only after scan and sign gates pass")
+headless_release_tag = "${{ env.HEADLESS_IMAGE_NAME }}:${{ github.ref_name }}"
+if workflow.index(headless_release_tag) < workflow.index("cosign verify"):
+    raise SystemExit("headless release tag must be promoted only after scan and sign gates pass")
 
 if workflow.count("-e DOCKER_CONFIG=/auth") != 2:
     raise SystemExit("both private-registry scanners must use the mounted Docker auth directory")
