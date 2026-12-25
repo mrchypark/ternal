@@ -351,3 +351,43 @@ writer-quiescence contract.
 
 Rhiza Local archive format 2 is retained. Old, partial, unknown, or mixed-mode
 archives remain fail-closed; Ternal does not rewrite them.
+
+## Trust Anchor `pendingEpoch` Recovery
+
+Every fenced write reserves `pendingEpoch = epoch + 1` and `pendingID` in the
+external trust-anchor ConfigMap before executing the SQL mutation with a
+matching `trust_state` tail update. If a transient `before-ack` archive error
+or conditional-write conflict leaves `pendingEpoch` set:
+
+1. **Automatic reconciliation**:
+   - The proposing voter retries the exact same `RequestID` briefly inside the
+     fenced write so Rhiza can re-verify the `before-ack` durability barrier
+     without double-applying the mutation.
+   - If `pendingEpoch` still remains set, all active voters wake a background
+     trust reconciler (`runTrustReconciler`) as soon as any read, write, or
+     `/ready` probe observes the unsettled epoch.
+   - Once Rhiza reports the request as `committed` (and `trust_state` holds
+     `(pendingEpoch, pendingID)`), the reconciler finalizes the ConfigMap via
+     compare-and-swap and `/ready` recovers automatically. If Rhiza reports
+     `rejected` (and `trust_state` still holds `(epoch, token)`), the
+     reconciler clears `pendingEpoch` and `pendingID`.
+2. **Diagnostics**:
+   - While `/ready` returns `503 {"error":"store unavailable"}`, voter logs emit
+     rate-limited `readiness check failed: trust anchor has unresolved pending
+     write (epoch=... pending_epoch=...)` and `trust anchor pending
+     reconciliation deferred: ...` lines without logging tokens or secrets.
+3. **Safe manual operator recovery (only if `request_status=unknown_or_expired`
+   persists after object-store health is restored)**:
+   - Inspect the trust-anchor ConfigMap (`kubectl get cm <anchor> -o yaml`) to
+     confirm `epoch`, `pendingEpoch`, and `pendingID`, and confirm all voters
+     report healthy storage and checkpoints.
+   - Never delete the ConfigMap or reset `epoch` to `0`.
+   - Confirm no fenced writes are in flight, verify the durable `trust_state`
+     row `(epoch, token)` on a healthy voter, and only update the ConfigMap
+     matching that proven durable state (clearing `pendingEpoch`/`pendingID` if
+     `trust_state` remained at `epoch`, or advancing `epoch`/`token` to
+     `pendingEpoch`/`pendingID` if `trust_state` committed `pendingEpoch`).
+   - Remember that composite anchor ConfigMaps also store `recoveryEvidence`
+     (base64 JSON) which must stay consistent with the flat fields; prefer
+     letting a healthy voter restart or reconcile against the committed/rejected
+     state whenever possible.

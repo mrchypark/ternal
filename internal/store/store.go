@@ -41,10 +41,13 @@ type Store struct {
 	path string
 	// settleMu guards the trust settlement state Open publishes.  A store whose
 	// anchored pair is not established yet stays alive but unready.
-	settleMu     sync.Mutex
-	settleCancel context.CancelFunc
-	trustNeeded  bool
-	trustSettled bool
+	settleMu         sync.Mutex
+	settleCancel     context.CancelFunc
+	reconcileCancel  context.CancelFunc
+	reconcileDone    chan struct{}
+	reconcileTrigger chan struct{}
+	trustNeeded      bool
+	trustSettled     bool
 }
 
 // trustReady reports whether this store may serve Ternal reads.  A configured
@@ -83,12 +86,120 @@ func (s *Store) settleInBackground(anchor *trustAnchor, state *trustStartup, cau
 		if err := s.settleTrustAnchor(ctx, anchor, state); err != nil {
 			return // Close ended the wait.
 		}
-		s.db.enableTrust(anchor)
-		s.markTrustSettled()
+		s.activateTrust(anchor)
 	}()
 	if cause != nil {
 		log.Printf("trust anchor unsettled, Ternal readiness withheld until this node proves the pair: %v", cause)
 	}
+}
+
+// trustReconcileInterval paces background reconciliation when an active cluster
+// observes an unsettled pendingEpoch in the trust anchor ConfigMap.
+var trustReconcileInterval = 5 * time.Second
+
+func (s *Store) activateTrust(anchor *trustAnchor) {
+	s.settleMu.Lock()
+	if s.reconcileCancel != nil {
+		prevCancel := s.reconcileCancel
+		prevDone := s.reconcileDone
+		s.reconcileCancel = nil
+		s.reconcileDone = nil
+		s.settleMu.Unlock()
+		prevCancel()
+		if prevDone != nil {
+			<-prevDone
+		}
+		s.settleMu.Lock()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	trigger := make(chan struct{}, 1)
+	done := make(chan struct{})
+	interval := trustReconcileInterval
+	s.reconcileCancel = cancel
+	s.reconcileDone = done
+	s.reconcileTrigger = trigger
+	s.trustSettled = true
+	s.settleMu.Unlock()
+
+	s.db.setPendingTrustHandler(s.triggerTrustReconcile)
+	s.db.enableTrust(anchor)
+	go func() {
+		defer close(done)
+		s.runTrustReconciler(ctx, anchor, trigger, interval)
+	}()
+}
+
+func (s *Store) triggerTrustReconcile() {
+	s.settleMu.Lock()
+	trigger := s.reconcileTrigger
+	s.settleMu.Unlock()
+	if trigger == nil {
+		return
+	}
+	select {
+	case trigger <- struct{}{}:
+	default:
+	}
+}
+
+// runTrustReconciler stays completely idle during healthy operation and only
+// wakes when a read, write, or readiness check observes a pendingEpoch. It
+// reconciles committed or definitively rejected pending writes safely via
+// recoverPendingTrust and leaves unknown outcomes fail-closed.
+func (s *Store) runTrustReconciler(ctx context.Context, anchor *trustAnchor, trigger <-chan struct{}, interval time.Duration) {
+	var lastLog time.Time
+	var lastErr string
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-trigger:
+		}
+		for {
+			done, err := s.reconcilePendingTrustOnce(ctx, anchor)
+			if done {
+				if lastErr != "" {
+					log.Printf("trust anchor pending reconciliation settled")
+					lastErr = ""
+				}
+				break
+			}
+			if err != nil {
+				msg := err.Error()
+				if msg != lastErr || time.Since(lastLog) >= 30*time.Second {
+					log.Printf("trust anchor pending reconciliation deferred: %v", err)
+					lastErr = msg
+					lastLog = time.Now()
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(interval):
+			}
+		}
+	}
+}
+
+func (s *Store) reconcilePendingTrustOnce(ctx context.Context, anchor *trustAnchor) (bool, error) {
+	opCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	unlock, ok := s.db.acquireTrustWrite(opCtx)
+	if !ok {
+		return false, opCtx.Err()
+	}
+	defer unlock()
+	record, rv, err := anchor.get(opCtx)
+	if err != nil {
+		return false, err
+	}
+	if record.PendingEpoch == nil {
+		return true, nil
+	}
+	if err := s.recoverPendingTrust(opCtx, anchor, record, rv); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // acquireWrite blocks for the write lock, abandoning the wait with
@@ -301,7 +412,7 @@ func initializeStore(ctx context.Context, db *rhizaSQL, dbPath string) (*Store, 
 		s.settleInBackground(anchor, state, err)
 		return s, nil
 	}
-	db.enableTrust(anchor)
+	s.activateTrust(anchor)
 	return s, nil
 }
 
@@ -426,7 +537,19 @@ func (s *Store) Close() error {
 		s.settleCancel()
 		s.settleCancel = nil
 	}
+	reconcileCancel := s.reconcileCancel
+	reconcileDone := s.reconcileDone
+	s.reconcileCancel = nil
+	s.reconcileDone = nil
+	s.reconcileTrigger = nil
 	s.settleMu.Unlock()
+	s.db.setPendingTrustHandler(nil)
+	if reconcileCancel != nil {
+		reconcileCancel()
+	}
+	if reconcileDone != nil {
+		<-reconcileDone
+	}
 	return s.db.Close()
 }
 
@@ -829,6 +952,9 @@ func (s *Store) recoverPendingTrust(ctx context.Context, anchor *trustAnchor, pe
 		final.PendingID = ""
 		_, err := anchor.cas(ctx, rv, final)
 		return err
+	}
+	if pending.PendingEpoch != nil {
+		return fmt.Errorf("trust anchor has unresolved pending write (epoch=%d pending_epoch=%d request_status=%s)", pending.Epoch, *pending.PendingEpoch, status.State)
 	}
 	return fmt.Errorf("trust anchor has unresolved pending write")
 }

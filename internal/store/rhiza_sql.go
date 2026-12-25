@@ -53,7 +53,22 @@ type rhizaSQL struct {
 	// Until that anchor is settled here, Ternal reads and writes stay closed:
 	// serving them unfenced is exactly the failure the anchor exists to
 	// prevent.  The embedded data node keeps serving peers either way.
-	trustRequired bool
+	trustRequired  bool
+	onPendingTrust atomic.Pointer[func()]
+}
+
+func (d *rhizaSQL) setPendingTrustHandler(fn func()) {
+	if fn == nil {
+		d.onPendingTrust.Store(nil)
+		return
+	}
+	d.onPendingTrust.Store(&fn)
+}
+
+func (d *rhizaSQL) notifyPendingTrust() {
+	if fn := d.onPendingTrust.Load(); fn != nil && *fn != nil {
+		(*fn)()
+	}
 }
 
 // acquireTrustRead blocks for the trust read lock like RLock, but abandons
@@ -202,7 +217,8 @@ func (d *rhizaSQL) QueryContext(ctx context.Context, statement string, args ...a
 		return nil, err
 	}
 	if first.PendingEpoch != nil {
-		return nil, fmt.Errorf("trust anchor has unresolved pending write")
+		d.notifyPendingTrust()
+		return nil, fmt.Errorf("trust anchor has unresolved pending write (epoch=%d pending_epoch=%d)", first.Epoch, *first.PendingEpoch)
 	}
 	rows, err := d.queryRaw(ctx, statement, args...)
 	if err != nil {
@@ -264,7 +280,8 @@ func (d *rhizaSQL) execute(ctx context.Context, request rhiza.ExecuteRequest, or
 		return rhiza.ExecuteResponse{}, err
 	}
 	if current.PendingEpoch != nil {
-		return rhiza.ExecuteResponse{}, fmt.Errorf("trust anchor has unresolved pending write")
+		d.notifyPendingTrust()
+		return rhiza.ExecuteResponse{}, fmt.Errorf("trust anchor has unresolved pending write (epoch=%d pending_epoch=%d)", current.Epoch, *current.PendingEpoch)
 	}
 	if err := d.verifyDBTrust(fencedCtx, current.Epoch, current.Token); err != nil {
 		return rhiza.ExecuteResponse{}, err
@@ -303,7 +320,7 @@ func (d *rhizaSQL) execute(ctx context.Context, request rhiza.ExecuteRequest, or
 	if err != nil {
 		return rhiza.ExecuteResponse{}, err
 	}
-	response, err := d.db.Execute(fencedCtx, request)
+	response, err := d.executeWithTransientRetry(fencedCtx, request)
 	if err == nil && response.Status == rhiza.MutationCommitted {
 		// The finalization moves the application pair and nothing else: the
 		// binding and every recovery field advance in the same compare-and-swap
@@ -318,6 +335,7 @@ func (d *rhizaSQL) execute(ctx context.Context, request rhiza.ExecuteRequest, or
 		// anchor whose pair is already established.
 		final.Bootstrap = false
 		if _, casErr := anchor.cas(fencedCtx, pendingRV, final); casErr != nil {
+			d.notifyPendingTrust()
 			return rhiza.ExecuteResponse{}, fmt.Errorf("finalize trust anchor after committed write: %w", casErr)
 		}
 		if len(response.Statements) != originalStatements+1 {
@@ -344,8 +362,32 @@ func (d *rhizaSQL) execute(ctx context.Context, request rhiza.ExecuteRequest, or
 		final.PendingEpoch = nil
 		final.PendingID = ""
 		if _, casErr := anchor.cas(fencedCtx, pendingRV, final); casErr != nil {
+			d.notifyPendingTrust()
 			return rhiza.ExecuteResponse{}, fmt.Errorf("clear rejected trust write: %w", casErr)
 		}
+		return response, err
+	}
+	d.notifyPendingTrust()
+	return response, err
+}
+
+// executeWithTransientRetry retries the exact same fenced ExecuteRequest (same
+// RequestID and statements) when a transient before-ack archive or transport
+// error leaves the outcome unresolved. Rhiza's replay protection ensures the
+// mutation is never applied twice while re-verifying the durability barrier.
+func (d *rhizaSQL) executeWithTransientRetry(ctx context.Context, request rhiza.ExecuteRequest) (rhiza.ExecuteResponse, error) {
+	backoffs := []time.Duration{250 * time.Millisecond, 750 * time.Millisecond}
+	response, err := d.db.Execute(ctx, request)
+	for _, delay := range backoffs {
+		if err == nil || response.Status == rhiza.MutationCommitted || response.Status == rhiza.MutationRejected {
+			return response, err
+		}
+		select {
+		case <-ctx.Done():
+			return response, err
+		case <-time.After(delay):
+		}
+		response, err = d.db.Execute(ctx, request)
 	}
 	return response, err
 }
