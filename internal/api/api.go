@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -31,17 +33,20 @@ import (
 var errDeviceStoreUnavailable = errors.New("device state unavailable")
 
 type Server struct {
-	store      *store.Store
-	auth       auth.OIDCConfig
-	oidc       *auth.OIDCClient
-	oidcErr    error
-	authz      authz.Authorizer
-	uiEnabled  bool
-	sessionKey string
-	relayToken string
-	sessionTTL time.Duration
-	devHeaders bool
-	configErr  error
+	store        *store.Store
+	auth         auth.OIDCConfig
+	oidc         *auth.OIDCClient
+	oidcErr      error
+	authz        authz.Authorizer
+	uiEnabled    bool
+	sessionKey   string
+	relayToken   string
+	sessionTTL   time.Duration
+	devHeaders   bool
+	configErr    error
+	readyLogMu   sync.Mutex
+	lastReadyErr string
+	lastReadyLog time.Time
 }
 
 func parseUIEnabled() (bool, error) {
@@ -286,10 +291,37 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.Ready(r.Context()); err != nil {
+		s.logReadinessFailure(err)
 		writeError(w, http.StatusServiceUnavailable, "store unavailable")
 		return
 	}
+	s.logReadinessRecovered()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+}
+
+func (s *Server) logReadinessFailure(err error) {
+	msg := err.Error()
+	s.readyLogMu.Lock()
+	shouldLog := msg != s.lastReadyErr || time.Since(s.lastReadyLog) >= 30*time.Second
+	if shouldLog {
+		s.lastReadyErr = msg
+		s.lastReadyLog = time.Now()
+	}
+	s.readyLogMu.Unlock()
+	if shouldLog {
+		log.Printf("readiness check failed: %s", msg)
+	}
+}
+
+func (s *Server) logReadinessRecovered() {
+	s.readyLogMu.Lock()
+	wasFailing := s.lastReadyErr != ""
+	s.lastReadyErr = ""
+	s.lastReadyLog = time.Time{}
+	s.readyLogMu.Unlock()
+	if wasFailing {
+		log.Printf("readiness check recovered")
+	}
 }
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
@@ -882,7 +914,7 @@ func (s *Server) handleGetEndpointDiscovery(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusNotFound, "discovery not found")
 		return
 	}
-	discovery, err := s.store.GetEndpointDiscovery(r.Context(), hostID)
+	discovery, err := s.store.GetEndpointDiscovery(r.Context(), host.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

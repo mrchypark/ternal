@@ -2,11 +2,15 @@ package api
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mrchypark/ternal/internal/authz"
 	"github.com/mrchypark/ternal/internal/store"
@@ -131,5 +135,63 @@ func TestExternalAuthorizerModeEnforcesPDPAndDisablesBuiltinPolicies(t *testing.
 	router.ServeHTTP(wCreate, reqCreate)
 	if wCreate.Code != http.StatusForbidden {
 		t.Fatalf("POST /hosts as non-admin in external mode = %d, want 403", wCreate.Code)
+	}
+}
+
+func TestEndpointDiscoveryAndSSHConfigRoutes(t *testing.T) {
+	t.Setenv("TERNAL_DEV_HEADERS", "1")
+	t.Setenv("TERNAL_UI_ENABLED", "false")
+	t.Setenv("TERNAL_AUTHZ_MODE", "builtin")
+
+	s, err := store.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	endpointID := strings.Repeat("a", 64)
+	expires := time.Now().Add(time.Hour).Unix()
+	token, err := s.CreateManufacturingToken(context.Background(), "", &expires, "system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := s.EnrollDevice(context.Background(), token.Token, endpointID, "edge-ha-1", "test", "SHA256:"+strings.Repeat("A", 43), base64.StdEncoding.EncodeToString(pub), "ops", 22, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateEndpointDiscovery(context.Background(), device.HostID, []string{"10.0.0.5:443"}, []string{"https://relay.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+
+	router := NewServer(s).Router()
+
+	// Discovery must succeed by host ID.
+	req := httptest.NewRequest(http.MethodGet, "/access/discovery/"+device.HostID, nil)
+	req.Header.Set("X-Ternal-User", "local-admin")
+	req.Header.Set("X-Ternal-Groups", "ternal-admins")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /access/discovery/%s = %d %q, want 200", device.HostID, w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "https://relay.example.com") {
+		t.Fatalf("GET /access/discovery/%s missing relay URL: %s", device.HostID, w.Body.String())
+	}
+
+	// /access/ssh-config must return 200 with a valid Host block.
+	reqCfg := httptest.NewRequest(http.MethodGet, "/access/ssh-config", nil)
+	reqCfg.Header.Set("X-Ternal-User", "local-admin")
+	reqCfg.Header.Set("X-Ternal-Groups", "ternal-admins")
+	wCfg := httptest.NewRecorder()
+	router.ServeHTTP(wCfg, reqCfg)
+	if wCfg.Code != http.StatusOK {
+		t.Fatalf("GET /access/ssh-config = %d %q, want 200", wCfg.Code, wCfg.Body.String())
+	}
+	if !strings.Contains(wCfg.Body.String(), "Host edge-ha-1") {
+		t.Fatalf("GET /access/ssh-config missing host entry: %s", wCfg.Body.String())
 	}
 }

@@ -52,36 +52,42 @@ type SshCommand struct {
 }
 
 func main() {
-	if len(os.Args) < 2 {
+	args, serverOverride, err := parseGlobalFlags(os.Args[1:])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
 		printUsage()
 		os.Exit(1)
 	}
-	switch os.Args[1] {
+	if len(args) < 1 {
+		printUsage()
+		os.Exit(1)
+	}
+	switch args[0] {
 	case "-h", "--help":
 		printUsage()
 		return
 	case "help":
-		if len(os.Args) < 3 {
+		if len(args) < 2 {
 			printUsage()
 			return
 		}
-		if !printCommandUsage(os.Args[2]) {
-			fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[2])
+		if !printCommandUsage(args[1]) {
+			fmt.Fprintf(os.Stderr, "unknown command: %s\n", args[1])
 			printUsage()
 			os.Exit(1)
 		}
 		return
 	}
-	if wantsSubcommandHelp(os.Args[2:]) {
-		if !printCommandUsage(os.Args[1]) {
-			fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
+	if wantsSubcommandHelp(args[1:]) {
+		if !printCommandUsage(args[0]) {
+			fmt.Fprintf(os.Stderr, "unknown command: %s\n", args[0])
 			printUsage()
 			os.Exit(1)
 		}
 		return
 	}
-	if os.Args[1] == "transport-identity" {
-		id, err := transportIdentity(os.Args[2:])
+	if args[0] == "transport-identity" {
+		id, err := transportIdentity(args[1:])
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "transport-identity: %v\n", err)
 			os.Exit(1)
@@ -89,12 +95,12 @@ func main() {
 		fmt.Println(id)
 		return
 	}
-	if os.Args[1] == "transport-proxy" {
-		if len(os.Args) < 3 {
+	if args[0] == "transport-proxy" {
+		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: ternalctl transport-proxy ENDPOINT [route-args...]")
 			os.Exit(1)
 		}
-		if err := transportProxy(os.Args[2], os.Args[3:]); err != nil {
+		if err := transportProxy(args[1], args[2:]); err != nil {
 			var signalErr proxySignalError
 			if errors.As(err, &signalErr) {
 				os.Exit(int(signalErr))
@@ -107,18 +113,21 @@ func main() {
 		}
 		return
 	}
-	if os.Args[1] == "prepare-members" {
-		if len(os.Args) != 3 {
+	if args[0] == "prepare-members" {
+		if len(args) != 2 {
 			fmt.Fprintf(os.Stderr, "usage: ternalctl prepare-members <cluster-id>\n")
 			os.Exit(1)
 		}
-		if err := prepareMembers(os.Args[2], os.Stdin, os.Stdout); err != nil {
+		if err := prepareMembers(args[1], os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "prepare-members: %v\n", err)
 			os.Exit(1)
 		}
 		return
 	}
 
+	if serverOverride != "" {
+		_ = os.Setenv("TERNAL_API_URL", serverOverride)
+	}
 	apiURL := getEnv("TERNAL_API_URL", defaultAPIURL)
 	if err := validateAPIURL(apiURL); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -130,7 +139,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	switch os.Args[1] {
+	switch args[0] {
 	case "login":
 		cmdLogin(client, apiURL)
 	case "logout":
@@ -140,45 +149,70 @@ func main() {
 	case "hosts":
 		cmdHosts(client, apiURL)
 	case "ssh":
-		if len(os.Args) < 3 {
+		if len(args) < 2 {
 			fmt.Fprintf(os.Stderr, "usage: ternalctl ssh <host>\n")
 			os.Exit(1)
 		}
-		cmdSSH(client, apiURL, os.Args[2])
+		cmdSSH(client, apiURL, args[1])
 	case "ssh-config":
 		cmdSSHConfig(client, apiURL)
 	case "submit-key":
-		if len(os.Args) < 3 {
+		if len(args) < 2 {
 			fmt.Fprintf(os.Stderr, "usage: ternalctl submit-key <path>\n")
 			os.Exit(1)
 		}
-		cmdSubmitKey(client, apiURL, os.Args[2])
+		cmdSubmitKey(client, apiURL, args[1])
 	case "endpoint":
-		if len(os.Args) < 3 {
+		if len(args) < 2 {
 			fmt.Fprintf(os.Stderr, "usage: ternalctl endpoint <host>\n")
 			os.Exit(1)
 		}
-		cmdEndpoint(client, apiURL, os.Args[2])
+		cmdEndpoint(client, apiURL, args[1])
 	case "proxy":
-		if len(os.Args) < 4 {
+		if len(args) < 3 {
 			fmt.Fprintf(os.Stderr, "usage: ternalctl proxy <host> <endpoint:port> [route-args...]\n")
 			os.Exit(1)
 		}
-		cmdProxy(client, apiURL, os.Args[2], os.Args[3], os.Args[4:])
+		cmdProxy(client, apiURL, args[1], args[2], args[3:])
 	case "known-host-key":
-		if len(os.Args) != 7 {
+		if len(args) != 6 {
 			fmt.Fprintf(os.Stderr, "usage: ternalctl known-host-key <fingerprint> <invocation> <actual-fingerprint> <key-type> <key>\n")
 			os.Exit(1)
 		}
-		if err := writeKnownHostKey(os.Stdout, os.Args[2], os.Args[3:]); err != nil {
+		if err := writeKnownHostKey(os.Stdout, args[1], args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "host key rejected: %v\n", err)
 			os.Exit(1)
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
+		fmt.Fprintf(os.Stderr, "unknown command: %s\n", args[0])
 		printUsage()
 		os.Exit(1)
 	}
+}
+
+func parseGlobalFlags(args []string) ([]string, string, error) {
+	var server string
+	i := 0
+	for i < len(args) {
+		switch {
+		case args[i] == "--server":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return nil, "", errors.New("--server requires a URL argument")
+			}
+			server = args[i+1]
+			i += 2
+		case strings.HasPrefix(args[i], "--server="):
+			val := strings.TrimPrefix(args[i], "--server=")
+			if val == "" {
+				return nil, "", errors.New("--server requires a URL argument")
+			}
+			server = val
+			i++
+		default:
+			return args[i:], server, nil
+		}
+	}
+	return nil, server, nil
 }
 
 func transportIdentity(args []string) (string, error) {
@@ -387,7 +421,10 @@ func printCommandUsage(cmd string) bool {
 }
 
 func printUsage() {
-	fmt.Println("usage: ternalctl <command> [<args>]")
+	fmt.Println("usage: ternalctl [--server URL] <command> [<args>]")
+	fmt.Println("")
+	fmt.Println("global flags:")
+	fmt.Printf("  --server URL       Ternal API base URL (overrides TERNAL_API_URL, default %s)\n", defaultAPIURL)
 	fmt.Println("")
 	fmt.Println("user commands:")
 	fmt.Println("  login              Login via OIDC device flow")
@@ -677,11 +714,7 @@ func cmdSSH(client *http.Client, apiURL, hostName string) {
 }
 
 func cmdSSHConfig(client *http.Client, apiURL string) {
-	session, err := loadSession()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "not logged in\n")
-		os.Exit(1)
-	}
+	session := requireSession(apiURL)
 
 	req, _ := http.NewRequest("GET", apiURL+"/access/ssh-config", nil)
 	addSession(req, session)

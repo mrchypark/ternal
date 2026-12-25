@@ -734,7 +734,7 @@ func TestCLIHelpAndSubcommandHelp(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ternalctl %v failed: %v\n%s", args, err, out)
 		}
-		if !strings.Contains(string(out), "usage: ternalctl <command>") || !strings.Contains(string(out), "TERNAL_API_URL") {
+		if !strings.Contains(string(out), "usage: ternalctl [--server URL] <command>") || !strings.Contains(string(out), "TERNAL_API_URL") {
 			t.Fatalf("unexpected top-level help output for %v:\n%s", args, out)
 		}
 	}
@@ -767,5 +767,18 @@ func TestCLIHelpAndSubcommandHelp(t *testing.T) {
 	unknownHelp.Env = cliEnv()
 	if out, err := unknownHelp.CombinedOutput(); err == nil {
 		t.Fatalf("ternalctl help nonexistent-command unexpectedly succeeded:\n%s", out)
+	}
+
+	// --server global flag works cleanly with subcommand --help and validates bad URLs.
+	serverHelp := exec.Command(binary, "--server", "https://ternal.example.com", "login", "--help")
+	serverHelp.Env = append(cliEnv(), "TERNAL_CONFIG_DIR="+emptyConfig)
+	if out, err := serverHelp.CombinedOutput(); err != nil || !strings.Contains(string(out), "usage: ternalctl login") {
+		t.Fatalf("ternalctl --server ... login --help failed: %v\n%s", err, out)
+	}
+
+	missingServerArg := exec.Command(binary, "--server")
+	missingServerArg.Env = cliEnv()
+	if out, err := missingServerArg.CombinedOutput(); err == nil || !strings.Contains(string(out), "--server requires a URL argument") {
+		t.Fatalf("ternalctl --server without arg = %v\n%s", err, out)
 	}
 }

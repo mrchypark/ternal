@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -244,7 +245,8 @@ func TestTrustAnchorPreservesStoreMutationCounts(t *testing.T) {
 
 func TestTrustAnchorPendingRecoveryFailsClosedOrFinalizesExactPair(t *testing.T) {
 	ctx := context.Background()
-	s, backend := anchoredStore(t)
+	s, anchor, backend := unpublishedAnchoredStore(t)
+	s.activateTrust(anchor)
 	base, rv, _ := backend.Get(ctx)
 	next := base.Epoch + 1
 	pending := base
@@ -342,5 +344,101 @@ func TestKubernetesTrustAnchorUsesResourceVersionCAS(t *testing.T) {
 	}
 	if _, err := k.CAS(context.Background(), rv, got); err == nil {
 		t.Fatal("stale resource version accepted")
+	}
+}
+
+func TestRuntimeTrustReconcilerFinalizesCommittedPendingEpoch(t *testing.T) {
+	origInterval := trustReconcileInterval
+	trustReconcileInterval = 20 * time.Millisecond
+	t.Cleanup(func() { trustReconcileInterval = origInterval })
+
+	ctx := context.Background()
+	s, anchor, backend := unpublishedAnchoredStore(t)
+	s.activateTrust(anchor)
+	base, rv, err := backend.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := base.Epoch + 1
+	pending := base
+	pending.PendingEpoch = &next
+	pending.PendingID = uuid.NewString()
+	if _, err := backend.CAS(ctx, rv, pending); err != nil {
+		t.Fatal(err)
+	}
+	// While the DB has not committed the pending write, Ready fails closed and
+	// reports the unsettled epoch/pending_epoch without leaking tokens.
+	err = s.Ready(ctx)
+	if err == nil || !strings.Contains(err.Error(), "pending_epoch=") {
+		t.Fatalf("Ready() while pending = %v, want pending_epoch diagnostic", err)
+	}
+	if strings.Contains(err.Error(), pending.PendingID) || strings.Contains(err.Error(), base.Token) {
+		t.Fatalf("Ready() error leaked anchor token/id: %v", err)
+	}
+
+	// Simulate the pending mutation committing in Rhiza (e.g. after transient
+	// before-ack archive error resolves). The runtime background reconciler
+	// must finalize the ConfigMap automatically so Ready() recovers.
+	if _, err := s.db.execRaw(ctx, rhiza.ExecuteRequest{
+		RequestID: pending.PendingID,
+		Statements: []rhiza.SQLStatement{{
+			SQL:  `UPDATE trust_state SET epoch=?, token=? WHERE id=1 AND epoch=? AND token=?`,
+			Args: []any{next, pending.PendingID, base.Epoch, base.Token},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := s.Ready(ctx); err == nil {
+			final, _, err := backend.Get(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if final.PendingEpoch != nil || final.Epoch != next || final.Token != pending.PendingID {
+				t.Fatalf("unexpected reconciled anchor: %#v", final)
+			}
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("Ready() did not recover after pending write committed; last error: %v", s.Ready(ctx))
+}
+
+func TestRuntimeTrustReconcilerFailsClosedOnUnknownPendingEpoch(t *testing.T) {
+	origInterval := trustReconcileInterval
+	trustReconcileInterval = 20 * time.Millisecond
+	t.Cleanup(func() { trustReconcileInterval = origInterval })
+
+	ctx := context.Background()
+	s, anchor, backend := unpublishedAnchoredStore(t)
+	s.activateTrust(anchor)
+	base, rv, err := backend.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := base.Epoch + 1
+	pending := base
+	pending.PendingEpoch = &next
+	pending.PendingID = uuid.NewString()
+	if _, err := backend.CAS(ctx, rv, pending); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Ready(ctx); err == nil {
+		t.Fatal("Ready() succeeded with unknown pending write")
+	}
+	// Give the background reconciler several ticks; it must NOT clear an unknown write.
+	time.Sleep(100 * time.Millisecond)
+	cur, _, err := backend.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur.PendingEpoch == nil || *cur.PendingEpoch != next || cur.PendingID != pending.PendingID {
+		t.Fatalf("unknown pending write was mutated: %#v", cur)
+	}
+	if err := s.Ready(ctx); err == nil {
+		t.Fatal("Ready() unexpectedly opened for unknown pending write")
 	}
 }
