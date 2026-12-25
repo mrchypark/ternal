@@ -57,8 +57,27 @@ func main() {
 		os.Exit(1)
 	}
 	switch os.Args[1] {
-	case "-h", "--help", "help":
+	case "-h", "--help":
 		printUsage()
+		return
+	case "help":
+		if len(os.Args) < 3 {
+			printUsage()
+			return
+		}
+		if !printCommandUsage(os.Args[2]) {
+			fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[2])
+			printUsage()
+			os.Exit(1)
+		}
+		return
+	}
+	if wantsSubcommandHelp(os.Args[2:]) {
+		if !printCommandUsage(os.Args[1]) {
+			fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
+			printUsage()
+			os.Exit(1)
+		}
 		return
 	}
 	if os.Args[1] == "transport-identity" {
@@ -269,6 +288,104 @@ func developmentHeadersAllowed(apiURL string) bool {
 	return err == nil && os.Getenv("TERNAL_DEV_HEADERS") == "1" && isLoopbackHost(parsed.Hostname())
 }
 
+func wantsSubcommandHelp(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	return args[0] == "-h" || args[0] == "--help"
+}
+
+func printCommandUsage(cmd string) bool {
+	switch cmd {
+	case "login":
+		fmt.Println("usage: ternalctl login")
+		fmt.Println("")
+		fmt.Println("Authenticate with Ternal via the OIDC device authorization flow and save the session locally.")
+		fmt.Println("")
+		fmt.Println("environment:")
+		fmt.Printf("  TERNAL_API_URL  Ternal API base URL (default %s)\n", defaultAPIURL)
+		fmt.Println("")
+		fmt.Println("example:")
+		fmt.Println("  TERNAL_API_URL=https://ternal.example.com ternalctl login")
+	case "logout":
+		fmt.Println("usage: ternalctl logout")
+		fmt.Println("")
+		fmt.Println("Revoke the active Ternal session on the server and remove local session state.")
+		fmt.Println("")
+		fmt.Println("environment:")
+		fmt.Printf("  TERNAL_API_URL  Ternal API base URL (default %s)\n", defaultAPIURL)
+	case "whoami":
+		fmt.Println("usage: ternalctl whoami")
+		fmt.Println("")
+		fmt.Println("Show the currently authenticated user, groups, and registered SSH keys.")
+		fmt.Println("")
+		fmt.Println("environment:")
+		fmt.Printf("  TERNAL_API_URL  Ternal API base URL (default %s)\n", defaultAPIURL)
+	case "hosts":
+		fmt.Println("usage: ternalctl hosts")
+		fmt.Println("")
+		fmt.Println("List hosts accessible to the authenticated user.")
+		fmt.Println("")
+		fmt.Println("environment:")
+		fmt.Printf("  TERNAL_API_URL  Ternal API base URL (default %s)\n", defaultAPIURL)
+	case "ssh":
+		fmt.Println("usage: ternalctl ssh <host>")
+		fmt.Println("")
+		fmt.Println("Request a short-lived SSH relay grant and open an interactive SSH session to <host>.")
+		fmt.Println("")
+		fmt.Println("environment:")
+		fmt.Printf("  TERNAL_API_URL        Ternal API base URL (default %s)\n", defaultAPIURL)
+		fmt.Println("  TERNAL_TRANSPORT_BIN  Path to the pigeons transport binary")
+	case "ssh-config":
+		fmt.Println("usage: ternalctl ssh-config")
+		fmt.Println("")
+		fmt.Println("Print an OpenSSH client configuration snippet for accessible Ternal hosts.")
+		fmt.Println("")
+		fmt.Println("environment:")
+		fmt.Printf("  TERNAL_API_URL  Ternal API base URL (default %s)\n", defaultAPIURL)
+	case "submit-key":
+		fmt.Println("usage: ternalctl submit-key <path>")
+		fmt.Println("")
+		fmt.Println("Register an SSH public key (.pub) with Ternal and wait for approval if required.")
+		fmt.Println("")
+		fmt.Println("example:")
+		fmt.Println("  ternalctl submit-key ~/.ssh/id_ed25519.pub")
+		fmt.Println("")
+		fmt.Println("environment:")
+		fmt.Printf("  TERNAL_API_URL  Ternal API base URL (default %s)\n", defaultAPIURL)
+	case "endpoint":
+		fmt.Println("usage: ternalctl endpoint <host>")
+		fmt.Println("")
+		fmt.Println("Show endpoint discovery metadata for <host> (requires an active session from 'ternalctl login').")
+		fmt.Println("")
+		fmt.Println("environment:")
+		fmt.Printf("  TERNAL_API_URL  Ternal API base URL (default %s)\n", defaultAPIURL)
+	case "proxy":
+		fmt.Println("usage: ternalctl proxy <host> <endpoint:port> [route-args...]")
+		fmt.Println("")
+		fmt.Println("Internal OpenSSH ProxyCommand handler that acquires a relay grant and launches pigeons.")
+	case "known-host-key":
+		fmt.Println("usage: ternalctl known-host-key <fingerprint> <invocation> <actual-fingerprint> <key-type> <key>")
+		fmt.Println("")
+		fmt.Println("Internal OpenSSH KnownHostsCommand handler that verifies the host key fingerprint.")
+	case "transport-identity":
+		fmt.Println("usage: ternalctl transport-identity [--key-dir DIR]")
+		fmt.Println("")
+		fmt.Println("Print the persistent transport endpoint ID derived from the local transport key.")
+	case "transport-proxy":
+		fmt.Println("usage: ternalctl transport-proxy ENDPOINT [route-args...]")
+		fmt.Println("")
+		fmt.Println("Internal transport proxy that connects directly to ENDPOINT without requesting an API grant.")
+	case "prepare-members":
+		fmt.Println("usage: ternalctl prepare-members <cluster-id>")
+		fmt.Println("")
+		fmt.Println("Derive HA member public keys for <cluster-id> from JSON credentials read on stdin.")
+	default:
+		return false
+	}
+	return true
+}
+
 func printUsage() {
 	fmt.Println("usage: ternalctl <command> [<args>]")
 	fmt.Println("")
@@ -281,6 +398,7 @@ func printUsage() {
 	fmt.Println("  ssh-config         Print OpenSSH client config")
 	fmt.Println("  submit-key <path>  Register an SSH public key (.pub)")
 	fmt.Println("  endpoint <host>    Show endpoint discovery info")
+	fmt.Println("  help [command]     Show help for ternalctl or a subcommand")
 	fmt.Println("")
 	fmt.Println("internal / plumbing commands:")
 	fmt.Println("  proxy <host> <endpoint:port> [route-args...]  SSH ProxyCommand handler")
@@ -292,6 +410,8 @@ func printUsage() {
 	fmt.Println("environment:")
 	fmt.Printf("  TERNAL_API_URL        Ternal API base URL (default %s)\n", defaultAPIURL)
 	fmt.Println("  TERNAL_TRANSPORT_BIN  Path to the pigeons transport binary")
+	fmt.Println("")
+	fmt.Println("run 'ternalctl <command> --help' for details on a specific command.")
 }
 
 func requireSession(apiURL string) *Session {
@@ -304,11 +424,14 @@ func requireSession(apiURL string) *Session {
 }
 
 func cmdLogin(client *http.Client, apiURL string) {
-	fmt.Println("Starting device authorization flow...")
+	fmt.Printf("Starting device authorization flow (%s)...\n", apiURL)
 
 	startResp, err := postJSON(client, apiURL+"/auth/device/start", nil)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		if os.Getenv("TERNAL_API_URL") == "" {
+			fmt.Fprintf(os.Stderr, "hint: TERNAL_API_URL is not set (using default %s); set TERNAL_API_URL=https://<your-ternal-host>\n", defaultAPIURL)
+		}
 		os.Exit(1)
 	}
 

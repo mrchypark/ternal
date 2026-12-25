@@ -718,3 +718,54 @@ func TestPrepareMembersRoutesThroughBuiltCLI(t *testing.T) {
 		t.Fatal("an unknown command succeeded")
 	}
 }
+
+func TestCLIHelpAndSubcommandHelp(t *testing.T) {
+	binary := builtTernalctl(t)
+	emptyConfig := t.TempDir()
+
+	for _, args := range [][]string{
+		{"--help"},
+		{"-h"},
+		{"help"},
+	} {
+		cmd := exec.Command(binary, args...)
+		cmd.Env = append(cliEnv("TERNAL_API_URL=invalid"), "TERNAL_CONFIG_DIR="+emptyConfig)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("ternalctl %v failed: %v\n%s", args, err, out)
+		}
+		if !strings.Contains(string(out), "usage: ternalctl <command>") || !strings.Contains(string(out), "TERNAL_API_URL") {
+			t.Fatalf("unexpected top-level help output for %v:\n%s", args, out)
+		}
+	}
+
+	subcommands := []string{
+		"login", "logout", "whoami", "hosts", "ssh", "ssh-config", "submit-key", "endpoint",
+		"proxy", "known-host-key", "transport-identity", "transport-proxy", "prepare-members",
+	}
+	for _, sub := range subcommands {
+		for _, args := range [][]string{
+			{sub, "--help"},
+			{sub, "-h"},
+			{"help", sub},
+		} {
+			cmd := exec.Command(binary, args...)
+			// Invalid TERNAL_API_URL + empty config dir proves help never dials the API or requires login.
+			cmd.Env = append(cliEnv("TERNAL_API_URL=invalid"), "TERNAL_CONFIG_DIR="+emptyConfig)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("ternalctl %v failed: %v\n%s", args, err, out)
+			}
+			wantUsage := "usage: ternalctl " + sub
+			if !strings.Contains(string(out), wantUsage) {
+				t.Fatalf("ternalctl %v missing %q:\n%s", args, wantUsage, out)
+			}
+		}
+	}
+
+	unknownHelp := exec.Command(binary, "help", "nonexistent-command")
+	unknownHelp.Env = cliEnv()
+	if out, err := unknownHelp.CombinedOutput(); err == nil {
+		t.Fatalf("ternalctl help nonexistent-command unexpectedly succeeded:\n%s", out)
+	}
+}
