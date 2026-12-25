@@ -13,6 +13,7 @@ concurrency:
 
 env:
   IMAGE_NAME: ghcr.io/mrchypark/ternal
+  HEADLESS_IMAGE_NAME: ghcr.io/mrchypark/ternal-headless
 
 jobs:
   release:
@@ -103,6 +104,8 @@ jobs:
           test -z "$(gofmt -l cmd internal)"
           go test -tags s3,gcs,azure -race -count=1 -timeout=10m ./...
           go vet -tags s3,gcs,azure ./...
+          go test -tags headless,s3,gcs,azure -race -count=1 ./internal/api ./cmd/ternal-api
+          go vet -tags headless,s3,gcs,azure ./cmd/ternal-api ./internal/api ./internal/authz
           python3 deploy/release/tag-release-workflow.test.py
           python3 deploy/security/render_trustguard_test.py
           sh deploy/vind/helm-render-check.sh
@@ -174,23 +177,53 @@ jobs:
           provenance: mode=max
           sbom: true
 
+      - name: Build and push headless candidate image
+        id: headless_image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: Dockerfile
+          target: headless
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.HEADLESS_IMAGE_NAME }}:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/mrchypark/ternal
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          provenance: mode=max
+          sbom: true
+
       - name: Scan exact digest and create SPDX SBOMs
         env:
           DIGEST: ${{ steps.image.outputs.digest }}
+          HEADLESS_DIGEST: ${{ steps.headless_image.outputs.digest }}
         run: |
           echo "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'
+          echo "$HEADLESS_DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'
           echo "$DIGEST" > image-digest.txt
-          for arch in amd64 arm64; do
-            docker run --rm \
-              -e DOCKER_CONFIG=/auth \
-              -v "$HOME/.docker/config.json:/auth/config.json:ro" \
-              ghcr.io/anchore/grype:v0.104.1@sha256:e7d3cb36d2ebfb522141d83a5d0df9cda301f7e9f8747ee4af41f12c478fa77c \
-              "$IMAGE_NAME@$DIGEST" --platform "linux/$arch" --fail-on high
-            docker run --rm \
-              -e DOCKER_CONFIG=/auth \
-              -v "$HOME/.docker/config.json:/auth/config.json:ro" \
-              ghcr.io/anchore/syft:v1.33.0@sha256:f94e5d9fce1f2278491a8e3a63bd5f6ddb81fdfdbb8bf7a1637565c1d5344357 \
-              "$IMAGE_NAME@$DIGEST" --platform "linux/$arch" -o spdx-json > "sbom-$arch.spdx.json"
+          echo "$HEADLESS_DIGEST" > headless-image-digest.txt
+          for variant in standard headless; do
+            if [ "$variant" = standard ]; then
+              ref="$IMAGE_NAME@$DIGEST"
+              prefix=""
+            else
+              ref="$HEADLESS_IMAGE_NAME@$HEADLESS_DIGEST"
+              prefix="headless-"
+            fi
+            for arch in amd64 arm64; do
+              docker run --rm \
+                -e DOCKER_CONFIG=/auth \
+                -v "$HOME/.docker/config.json:/auth/config.json:ro" \
+                ghcr.io/anchore/grype:v0.104.1@sha256:e7d3cb36d2ebfb522141d83a5d0df9cda301f7e9f8747ee4af41f12c478fa77c \
+                "$ref" --platform "linux/$arch" --fail-on high
+              docker run --rm \
+                -e DOCKER_CONFIG=/auth \
+                -v "$HOME/.docker/config.json:/auth/config.json:ro" \
+                ghcr.io/anchore/syft:v1.33.0@sha256:f94e5d9fce1f2278491a8e3a63bd5f6ddb81fdfdbb8bf7a1637565c1d5344357 \
+                "$ref" --platform "linux/$arch" -o spdx-json > "${prefix}sbom-$arch.spdx.json"
+            done
           done
 
       - name: Install cosign
@@ -199,6 +232,7 @@ jobs:
       - name: Sign and verify exact digest
         env:
           DIGEST: ${{ steps.image.outputs.digest }}
+          HEADLESS_DIGEST: ${{ steps.headless_image.outputs.digest }}
         run: |
           identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME"
           cosign sign --yes "$IMAGE_NAME@$DIGEST"
@@ -206,13 +240,21 @@ jobs:
             --certificate-identity "$identity" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "$IMAGE_NAME@$DIGEST" > signature-verification.json
+          cosign sign --yes "$HEADLESS_IMAGE_NAME@$HEADLESS_DIGEST"
+          cosign verify \
+            --certificate-identity "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$HEADLESS_IMAGE_NAME@$HEADLESS_DIGEST" > headless-signature-verification.json
 
       - name: Promote verified digest to release tag
         env:
           DIGEST: ${{ steps.image.outputs.digest }}
+          HEADLESS_DIGEST: ${{ steps.headless_image.outputs.digest }}
         run: |
           echo "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'
+          echo "$HEADLESS_DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'
           docker buildx imagetools create --tag "${{ env.IMAGE_NAME }}:${{ github.ref_name }}" "$IMAGE_NAME@$DIGEST"
+          docker buildx imagetools create --tag "${{ env.HEADLESS_IMAGE_NAME }}:${{ github.ref_name }}" "$HEADLESS_IMAGE_NAME@$HEADLESS_DIGEST"
 
       - name: Upload release metadata
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -220,12 +262,16 @@ jobs:
           name: release-${{ github.ref_name }}
           path: |
             image-digest.txt
+            headless-image-digest.txt
             helm-chart-sha256.txt
             dist/release/ternal-*.tgz
             dist/release/ternal-trustguard.py
             sbom-amd64.spdx.json
             sbom-arm64.spdx.json
+            headless-sbom-amd64.spdx.json
+            headless-sbom-arm64.spdx.json
             signature-verification.json
+            headless-signature-verification.json
           if-no-files-found: error
           retention-days: 90
 
@@ -275,10 +321,14 @@ jobs:
           version=${GITHUB_REF_NAME#v}
           mkdir release
           cp staged/release/image-digest.txt release/
+          cp staged/release/headless-image-digest.txt release/
           cp staged/release/helm-chart-sha256.txt release/
           cp staged/release/sbom-amd64.spdx.json release/
           cp staged/release/sbom-arm64.spdx.json release/
+          cp staged/release/headless-sbom-amd64.spdx.json release/
+          cp staged/release/headless-sbom-arm64.spdx.json release/
           cp staged/release/signature-verification.json release/
+          cp staged/release/headless-signature-verification.json release/
           cp "staged/release/dist/release/ternal-$version.tgz" release/
           cp staged/release/dist/release/ternal-trustguard.py release/
           if [ "$GITHUB_REF_NAME" = v0.3.26 ]; then
@@ -286,7 +336,11 @@ jobs:
           else
             cp staged/candidate/*.tar.gz staged/candidate/*.zip release/
           fi
-          expected='helm-chart-sha256.txt
+          expected='headless-image-digest.txt
+          headless-sbom-amd64.spdx.json
+          headless-sbom-arm64.spdx.json
+          headless-signature-verification.json
+          helm-chart-sha256.txt
           image-digest.txt
           sbom-amd64.spdx.json
           sbom-arm64.spdx.json
@@ -320,6 +374,9 @@ jobs:
           image_digest = (release / "image-digest.txt").read_text().strip()
           if re.fullmatch(r"sha256:[0-9a-f]{64}", image_digest) is None:
               raise SystemExit("invalid image digest")
+          headless_image_digest = (release / "headless-image-digest.txt").read_text().strip()
+          if re.fullmatch(r"sha256:[0-9a-f]{64}", headless_image_digest) is None:
+              raise SystemExit("invalid headless image digest")
           recorded_chart = (release / "helm-chart-sha256.txt").read_text().split()
           chart_digest = hashlib.sha256(chart.read_bytes()).hexdigest()
           if recorded_chart != [chart_digest, chart.name]:
@@ -342,6 +399,7 @@ jobs:
               "workflow_run_id": os.environ["GITHUB_RUN_ID"],
               "candidate_run_id": os.environ["CANDIDATE_RUN_ID"],
               "image": f"ghcr.io/{os.environ['GITHUB_REPOSITORY'].lower()}@{image_digest}",
+              "headless_image": f"{os.environ['HEADLESS_IMAGE_NAME']}@{headless_image_digest}",
               "pigeons_repository": build["PIGEONS_REPOSITORY"],
               "pigeons_version": build["PIGEONS_VERSION"],
               "pigeons_commit": build["PIGEONS_COMMIT"],
@@ -396,7 +454,11 @@ jobs:
           gh release create "$GITHUB_REF_NAME" release/* \
             --verify-tag --draft --generate-notes --title "$GITHUB_REF_NAME" "${prerelease[@]}" "${notes[@]}"
           gh release view "$GITHUB_REF_NAME" --json assets,isDraft,isPrerelease,tagName > "$RUNNER_TEMP/release.json"
-          expected='helm-chart-sha256.txt
+          expected='headless-image-digest.txt
+          headless-sbom-amd64.spdx.json
+          headless-sbom-arm64.spdx.json
+          headless-signature-verification.json
+          helm-chart-sha256.txt
           image-digest.txt
           release-provenance.json
           release-sha256.txt

@@ -21,10 +21,10 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 	"github.com/mrchypark/ternal/internal/auth"
+	"github.com/mrchypark/ternal/internal/authz"
 	"github.com/mrchypark/ternal/internal/core"
 	"github.com/mrchypark/ternal/internal/deviceauth"
 	"github.com/mrchypark/ternal/internal/store"
-	"github.com/mrchypark/ternal/internal/web"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -35,11 +35,31 @@ type Server struct {
 	auth       auth.OIDCConfig
 	oidc       *auth.OIDCClient
 	oidcErr    error
+	authz      authz.Authorizer
+	uiEnabled  bool
 	sessionKey string
 	relayToken string
 	sessionTTL time.Duration
 	devHeaders bool
 	configErr  error
+}
+
+func parseUIEnabled() (bool, error) {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv("TERNAL_UI_ENABLED")))
+	if raw == "" {
+		return uiCompiledIn, nil
+	}
+	switch raw {
+	case "1", "true", "yes", "on":
+		if !uiCompiledIn {
+			return false, errors.New("TERNAL_UI_ENABLED=true is not supported in headless builds")
+		}
+		return true, nil
+	case "0", "false", "no", "off":
+		return false, nil
+	default:
+		return false, fmt.Errorf("invalid TERNAL_UI_ENABLED %q (expected true or false)", raw)
+	}
 }
 
 func NewServer(s *store.Store) *Server {
@@ -62,11 +82,30 @@ func NewServer(s *store.Store) *Server {
 			sessionTTL = time.Duration(seconds) * time.Second
 		}
 	}
+	uiEnabled, uiErr := parseUIEnabled()
+	if uiErr != nil && configErr == nil {
+		configErr = uiErr
+	}
+	azCfg, azErr := authz.ConfigFromEnv()
+	var az authz.Authorizer
+	if azErr != nil {
+		if configErr == nil {
+			configErr = azErr
+		}
+		az, _ = authz.New(authz.Config{Mode: authz.ModeBuiltin}, s)
+	} else {
+		az, azErr = authz.New(azCfg, s)
+		if azErr != nil && configErr == nil {
+			configErr = azErr
+		}
+	}
 	return &Server{
 		store:      s,
 		auth:       config,
 		oidc:       oidcClient,
 		oidcErr:    oidcErr,
+		authz:      az,
+		uiEnabled:  uiEnabled,
 		sessionKey: sessionKey,
 		relayToken: os.Getenv("TERNAL_RELAY_ACCESS_TOKEN"),
 		sessionTTL: sessionTTL,
@@ -145,9 +184,7 @@ func (s *Server) Router() http.Handler {
 		return s.store.SessionRevoked(ctx, cookie)
 	}))
 
-	portal := web.New(s.store)
-	r.Handle("/assets/*", web.Assets())
-	r.Get("/", portal.Index)
+	s.mountUI(r)
 
 	r.Get("/health", s.handleHealth)
 	r.Get("/ready", s.handleReady)
@@ -166,14 +203,14 @@ func (s *Server) Router() http.Handler {
 	r.Route("/hosts", func(r chi.Router) {
 		r.Use(auth.RequireAuth)
 		r.Get("/", s.handleListHosts)
-		r.With(auth.RequireAdmin(s.auth.AdminGroup), auth.RequireCSRF).Post("/", s.handleCreateHost)
+		r.With(s.requireAdmin, auth.RequireCSRF).Post("/", s.handleCreateHost)
 		r.Get("/{id}", s.handleGetHost)
-		r.With(auth.RequireAdmin(s.auth.AdminGroup), auth.RequireCSRF).Put("/{id}", s.handleUpdateHost)
-		r.With(auth.RequireAdmin(s.auth.AdminGroup), auth.RequireCSRF).Delete("/{id}", s.handleDeleteHost)
+		r.With(s.requireAdmin, auth.RequireCSRF).Put("/{id}", s.handleUpdateHost)
+		r.With(s.requireAdmin, auth.RequireCSRF).Delete("/{id}", s.handleDeleteHost)
 	})
 
 	r.Route("/policies", func(r chi.Router) {
-		r.Use(auth.RequireAuth, auth.RequireAdmin(s.auth.AdminGroup))
+		r.Use(auth.RequireAuth, s.requireAdmin, s.requireBuiltinPolicies)
 		r.Get("/", s.handleListPolicies)
 		r.With(auth.RequireCSRF).Post("/", s.handleCreatePolicy)
 		r.With(auth.RequireCSRF).Put("/{id}", s.handleUpdatePolicy)
@@ -200,7 +237,7 @@ func (s *Server) Router() http.Handler {
 
 	r.Route("/manufacturing", func(r chi.Router) {
 		r.Group(func(r chi.Router) {
-			r.Use(auth.RequireAuth, auth.RequireAdmin(s.auth.AdminGroup))
+			r.Use(auth.RequireAuth, s.requireAdmin)
 			r.Get("/tokens", s.handleListManufacturingTokens)
 			r.With(auth.RequireCSRF).Post("/tokens", s.handleCreateManufacturingToken)
 			r.Get("/batches", s.handleListManufacturingBatches)
@@ -211,12 +248,12 @@ func (s *Server) Router() http.Handler {
 	})
 
 	r.Route("/devices", func(r chi.Router) {
-		r.Use(auth.RequireAuth, auth.RequireAdmin(s.auth.AdminGroup))
+		r.Use(auth.RequireAuth, s.requireAdmin)
 		r.Get("/", s.handleListDevices)
 		r.With(auth.RequireCSRF).Delete("/{id}", s.handleDeleteDevice)
 	})
 
-	r.With(auth.RequireAuth, auth.RequireAdmin(s.auth.AdminGroup)).Get("/audit", s.handleListAuditEvents)
+	r.With(auth.RequireAuth, s.requireAdmin).Get("/audit", s.handleListAuditEvents)
 	r.With(auth.RequireAuth).Get("/events", s.handleEvents)
 
 	r.Route("/agents", func(r chi.Router) {
@@ -265,6 +302,39 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
+func (s *Server) isAdmin(r *http.Request) (bool, error) {
+	return s.authz.IsAdmin(r.Context(), auth.GetAuth(r))
+}
+
+func (s *Server) requireAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if auth.GetAuth(r) == nil {
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		admin, err := s.isAdmin(r)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "authorization engine unavailable")
+			return
+		}
+		if !admin {
+			writeError(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) requireBuiltinPolicies(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.authz.Mode() == authz.ModeExternal {
+			writeError(w, http.StatusNotImplemented, "policies are managed by external authorizer")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) handleOIDCConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"issuer":       s.auth.Issuer,
@@ -273,6 +343,8 @@ func (s *Server) handleOIDCConfig(w http.ResponseWriter, r *http.Request) {
 		"admin_group":  s.auth.AdminGroup,
 		"groups_claim": s.auth.GroupsClaim,
 		"dev_headers":  s.devHeaders,
+		"authz_mode":   s.authz.Mode(),
+		"ui_enabled":   s.uiEnabled,
 	})
 }
 
@@ -409,10 +481,14 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{"authenticated": false})
 		return
 	}
+	admin, err := s.isAdmin(r)
+	if err != nil {
+		admin = false
+	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"authenticated": true,
 		"user":          a.User,
-		"is_admin":      a.IsAdmin,
+		"is_admin":      admin,
 		"csrf_token":    a.CSRFToken,
 	})
 }
@@ -423,17 +499,12 @@ func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	identity := auth.GetAuth(r)
-	if identity.IsAdmin {
-		writeJSON(w, http.StatusOK, publicHosts(hosts))
-		return
-	}
-	policies, err := s.store.ListPolicies(r.Context())
+	visible, err := s.authz.FilterVisibleHosts(r.Context(), auth.GetAuth(r), hosts)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	writeJSON(w, http.StatusOK, publicHosts(core.FilterVisibleHosts(authClaims(identity), hosts, policies)))
+	writeJSON(w, http.StatusOK, publicHosts(visible))
 }
 
 type publicHost struct {
@@ -483,34 +554,16 @@ func (s *Server) handleGetHost(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "host not found")
 		return
 	}
-	identity := auth.GetAuth(r)
-	if !identity.IsAdmin {
-		policies, err := s.store.ListPolicies(r.Context())
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal server error")
-			return
-		}
-		allowed := false
-		for i := range policies {
-			if core.PolicyAllowsSSHUser(authClaims(identity), host, &policies[i], host.SSHUser) {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			writeError(w, http.StatusNotFound, "host not found")
-			return
-		}
+	allowed, err := s.authz.AllowHostSSH(r.Context(), auth.GetAuth(r), authz.ActionHostRead, host, host.SSHUser)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	if !allowed {
+		writeError(w, http.StatusNotFound, "host not found")
+		return
 	}
 	writeJSON(w, http.StatusOK, host)
-}
-
-func authClaims(identity *auth.AuthContext) *core.UserClaims {
-	return &core.UserClaims{
-		Subject:      identity.User.PrincipalID(),
-		Groups:       identity.User.Groups,
-		CustomClaims: identity.User.CustomClaims,
-	}
 }
 
 func (s *Server) handleUpdateHost(w http.ResponseWriter, r *http.Request) {
@@ -621,27 +674,18 @@ func (s *Server) handleIssueSSHCommand(w http.ResponseWriter, r *http.Request) {
 	if req.SSHUser == "" {
 		req.SSHUser = host.SSHUser
 	}
-	if !identity.IsAdmin {
-		policies, err := s.store.ListPolicies(r.Context())
-		if err != nil {
+	allowed, err := s.authz.AllowHostSSH(r.Context(), identity, authz.ActionAccessSSH, host, req.SSHUser)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	if !allowed {
+		if err := s.store.RecordPolicyDenied(r.Context(), "access.ssh.denied", host.ID, identity.User.PrincipalID()); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal server error")
 			return
 		}
-		allowed := false
-		for i := range policies {
-			if core.PolicyAllowsSSHUser(authClaims(identity), host, &policies[i], req.SSHUser) {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			if err := s.store.RecordPolicyDenied(r.Context(), "access.ssh.denied", host.ID, identity.User.PrincipalID()); err != nil {
-				writeError(w, http.StatusInternalServerError, "internal server error")
-				return
-			}
-			writeError(w, http.StatusNotFound, "host not found")
-			return
-		}
+		writeError(w, http.StatusNotFound, "host not found")
+		return
 	}
 	device, err := s.store.GetDeviceByHostID(r.Context(), host.ID)
 	if err != nil {
@@ -709,14 +753,10 @@ func (s *Server) handleSSHConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	policies, err := s.store.ListPolicies(r.Context())
+	visible, err := s.authz.FilterVisibleHosts(r.Context(), a, hosts)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
-	}
-	visible := hosts
-	if !a.IsAdmin {
-		visible = core.FilterVisibleHosts(authClaims(a), hosts, policies)
 	}
 	var configs []string
 	for _, h := range visible {
@@ -784,35 +824,22 @@ func (s *Server) handleIssueRelayGrant(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "host not found")
 		return
 	}
-	if !identity.IsAdmin {
-		policies, err := s.store.ListPolicies(r.Context())
-		if err != nil {
+	account := req.SSHUser
+	if account == "" {
+		account = host.SSHUser
+	}
+	allowed, err := s.authz.AllowHostSSH(r.Context(), identity, authz.ActionRelay, host, account)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	if !allowed {
+		if err := s.store.RecordPolicyDenied(r.Context(), "relay.grant.denied", host.ID, identity.User.PrincipalID()); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal server error")
 			return
 		}
-		claims := authClaims(identity)
-		allowed := false
-		// Authorize the account this connection will actually use, not the
-		// host default: a policy for ops on a root-default host must carry
-		// through the transport step. Absent means the historical default.
-		account := req.SSHUser
-		if account == "" {
-			account = host.SSHUser
-		}
-		for i := range policies {
-			if core.PolicyAllowsSSHUser(claims, host, &policies[i], account) {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			if err := s.store.RecordPolicyDenied(r.Context(), "relay.grant.denied", host.ID, identity.User.PrincipalID()); err != nil {
-				writeError(w, http.StatusInternalServerError, "internal server error")
-				return
-			}
-			writeError(w, http.StatusNotFound, "host not found")
-			return
-		}
+		writeError(w, http.StatusNotFound, "host not found")
+		return
 	}
 	device, err := s.store.GetDeviceByHostID(r.Context(), host.ID)
 	if err != nil {
@@ -879,7 +906,12 @@ func (s *Server) handleKeyStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	identity := auth.GetAuth(r)
-	if !identity.IsAdmin && grant.UserID != identity.User.PrincipalID() {
+	admin, err := s.isAdmin(r)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "authorization engine unavailable")
+		return
+	}
+	if !admin && grant.UserID != identity.User.PrincipalID() {
 		writeError(w, http.StatusNotFound, "grant not found")
 		return
 	}
@@ -940,10 +972,16 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "unknown event view")
 		return
 	}
-	identity := auth.GetAuth(r)
-	if adminOnly && !identity.IsAdmin {
-		writeError(w, http.StatusForbidden, "administrator access required")
-		return
+	if adminOnly {
+		admin, err := s.isAdmin(r)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "authorization engine unavailable")
+			return
+		}
+		if !admin {
+			writeError(w, http.StatusForbidden, "administrator access required")
+			return
+		}
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -1000,9 +1038,13 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListAccessGrants(w http.ResponseWriter, r *http.Request) {
 	identity := auth.GetAuth(r)
+	admin, err := s.isAdmin(r)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "authorization engine unavailable")
+		return
+	}
 	var grants []store.AccessGrant
-	var err error
-	if identity.IsAdmin {
+	if admin {
 		grants, err = s.store.ListAccessGrants(r.Context())
 	} else {
 		grants, err = s.store.ListUserAccessGrants(r.Context(), identity.User.PrincipalID())
@@ -1016,9 +1058,13 @@ func (s *Server) handleListAccessGrants(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleListAccessRequests(w http.ResponseWriter, r *http.Request) {
 	identity := auth.GetAuth(r)
+	admin, err := s.isAdmin(r)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "authorization engine unavailable")
+		return
+	}
 	var requests []store.AccessRequest
-	var err error
-	if identity.IsAdmin {
+	if admin {
 		requests, err = s.store.ListAccessRequests(r.Context())
 	} else {
 		requests, err = s.store.ListUserAccessRequests(r.Context(), identity.User.PrincipalID())
@@ -1031,23 +1077,8 @@ func (s *Server) handleListAccessRequests(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) canAccessHost(r *http.Request, host *core.Host, sshUser string) bool {
-	identity := auth.GetAuth(r)
-	if identity == nil {
-		return false
-	}
-	if identity.IsAdmin {
-		return true
-	}
-	policies, err := s.store.ListPolicies(r.Context())
-	if err != nil {
-		return false
-	}
-	for i := range policies {
-		if core.PolicyAllowsSSHUser(authClaims(identity), host, &policies[i], sshUser) {
-			return true
-		}
-	}
-	return false
+	allowed, err := s.authz.AllowHostSSH(r.Context(), auth.GetAuth(r), authz.ActionDiscovery, host, sshUser)
+	return err == nil && allowed
 }
 
 func (s *Server) handleListSSHKeys(w http.ResponseWriter, r *http.Request) {
@@ -1097,7 +1128,12 @@ func (s *Server) handleCreateSSHKey(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteSSHKey(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	identity := auth.GetAuth(r)
-	deleted, err := s.store.DeleteSSHKeyForUser(r.Context(), id, identity.User.PrincipalID(), identity.IsAdmin)
+	admin, err := s.isAdmin(r)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "authorization engine unavailable")
+		return
+	}
+	deleted, err := s.store.DeleteSSHKeyForUser(r.Context(), id, identity.User.PrincipalID(), admin)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

@@ -63,6 +63,7 @@ jobs:
           sh deploy/security/managed-controller.test.sh
           test -z "$(gofmt -l cmd internal)"
           go vet -tags s3,gcs,azure ./...
+          go vet -tags headless,s3,gcs,azure ./cmd/ternal-api ./internal/api ./internal/authz
           "$(go env GOPATH)/bin/actionlint" -shellcheck '' -pyflakes ''
 
       - name: Rebuild pinned frontend assets
@@ -73,6 +74,7 @@ jobs:
       - name: Test and build Go binaries
         run: |
           go test -tags s3,gcs,azure -race -count=1 -timeout=10m ./...
+          go test -tags headless,s3,gcs,azure -race -count=1 ./internal/api ./cmd/ternal-api
           mkdir -p dist/bin
           go build -tags s3,gcs,azure -trimpath -o dist/bin/ternal-api ./cmd/ternal-api
           go build -trimpath -o dist/bin/ternalctl ./cmd/ternalctl

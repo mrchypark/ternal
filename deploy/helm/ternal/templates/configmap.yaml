@@ -132,3 +132,13 @@ data:
   TERNAL_DEV_HEADERS: {{ ternary "1" "0" .Values.devHeaders | quote }}
   TERNAL_AGENT_RELAY_URLS: {{ $relayUrls | quote }}
   TERNAL_AGENT_EXTRA_RELAY_URLS: {{ .Values.transport.extraRelayUrls | quote }}
+{{- $ui := default dict .Values.ui -}}
+{{- if and (hasKey $ui "enabled") (not $ui.enabled) }}
+  TERNAL_UI_ENABLED: "false"
+{{- end }}
+{{- $authz := default dict .Values.authz -}}
+{{- if eq (default "builtin" $authz.mode) "external" }}
+  TERNAL_AUTHZ_MODE: "external"
+  TERNAL_AUTHZ_URL: {{ required "authz.url is required when authz.mode=external" $authz.url | quote }}
+  TERNAL_AUTHZ_TIMEOUT_SECONDS: {{ default 5 $authz.timeoutSeconds | quote }}
+{{- end }}
