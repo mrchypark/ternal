@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/mrchypark/rhiza"
-	"github.com/thanos-io/objstore/providers/azure"
 )
 
 var azureAccountName = regexp.MustCompile(`^[a-z0-9]{3,24}$`)
@@ -172,16 +171,6 @@ func (a azureStorageConfig) apply(c *rhiza.Config) {
 	c.ObjStoreAzureTenantID, c.ObjStoreAzureClientID, c.ObjStoreAzureClientSecret = a.TenantID, a.ClientID, a.ClientSecret
 	c.ObjStoreAzureUserAssignedID = a.UserAssignedID
 	c.ObjStoreEndpoint = a.sdkEndpoint()
-}
-
-func (a azureStorageConfig) bucketConfig(container string) azure.Config {
-	c := azure.DefaultConfig
-	c.StorageCreateContainer = false
-	c.StorageAccountName, c.StorageAccountKey, c.StorageConnectionString = a.Account, a.AccountKey, a.ConnectionString
-	c.AzTenantID, c.ClientID, c.ClientSecret, c.UserAssignedID = a.TenantID, a.ClientID, a.ClientSecret, a.UserAssignedID
-	c.ContainerName = container
-	c.Endpoint = a.sdkEndpoint()
-	return c
 }
 
 func applyAzureStorageFromEnv(c *rhiza.Config) error {

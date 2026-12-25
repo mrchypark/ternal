@@ -11,9 +11,11 @@ COPY . .
 
 FROM build-base AS build-headless
 ARG TARGETARCH
+ARG OSS_TAGS=""
 RUN rm -rf frontend internal/web
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -tags headless,s3,gcs,azure -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-api ./cmd/ternal-api \
-    && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -tags headless,s3,gcs,azure -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-anchor ./cmd/ternal-anchor \
+RUN tags="headless${OSS_TAGS:+,$OSS_TAGS}" \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -tags "$tags" -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-api ./cmd/ternal-api \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -tags "$tags" -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-anchor ./cmd/ternal-anchor \
     && install -d -o 65532 -g 65532 -m 0700 /out/data/ternal
 
 FROM scratch AS headless
@@ -31,9 +33,15 @@ ENTRYPOINT ["/usr/local/bin/ternal-api"]
 
 FROM build-base AS build
 ARG TARGETARCH
+ARG OSS_TAGS=""
 RUN ./frontend/build.sh
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -tags s3,gcs,azure -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-api ./cmd/ternal-api \
-    && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -tags s3,gcs,azure -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-anchor ./cmd/ternal-anchor \
+RUN if [ -n "$OSS_TAGS" ]; then \
+      CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -tags "$OSS_TAGS" -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-api ./cmd/ternal-api \
+      && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -tags "$OSS_TAGS" -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-anchor ./cmd/ternal-anchor; \
+    else \
+      CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-api ./cmd/ternal-api \
+      && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-anchor ./cmd/ternal-anchor; \
+    fi \
     && install -d -o 65532 -g 65532 -m 0700 /out/data/ternal
 
 FROM scratch AS runtime
