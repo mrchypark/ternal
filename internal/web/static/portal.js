@@ -14,4 +14,52 @@ document.addEventListener("htmx:error", () => {
 });
 document.addEventListener("htmx:after:swap", () => {
   document.getElementById("workspace")?.focus({ preventScroll: true });
+  connectPortalEvents();
 });
+
+let portalEvents = null;
+let portalEventsView = "";
+let refreshTimer = null;
+
+function currentPortalView() {
+  const params = new URLSearchParams(window.location.search);
+  return params.get("view") || "hosts";
+}
+
+function connectPortalEvents() {
+  if (!document.getElementById("workspace") || typeof EventSource === "undefined") {
+    return;
+  }
+  const view = currentPortalView();
+  if (portalEvents && portalEventsView === view) {
+    return;
+  }
+  if (portalEvents) {
+    portalEvents.close();
+    portalEvents = null;
+  }
+  portalEventsView = view;
+  const source = new EventSource(`/events?view=${encodeURIComponent(view)}`);
+  source.addEventListener("update", () => {
+    if (refreshTimer) {
+      return;
+    }
+    refreshTimer = window.setTimeout(() => {
+      refreshTimer = null;
+      const refreshBtn = document.querySelector(".portal-workspace-actions a[hx-get]");
+      if (refreshBtn && typeof window.htmx !== "undefined" && typeof window.htmx.trigger === "function") {
+        window.htmx.trigger(refreshBtn, "click");
+      }
+    }, 250);
+  });
+  portalEvents = source;
+}
+
+window.addEventListener("beforeunload", () => {
+  if (portalEvents) {
+    portalEvents.close();
+    portalEvents = null;
+  }
+});
+
+connectPortalEvents();

@@ -2404,3 +2404,64 @@ func (s *Store) DeleteDevice(ctx context.Context, id, actor string) error {
 		rhiza.SQLStatement{SQL: `DELETE FROM relay_access_grants WHERE host_id = ?`, Args: []any{hostID}})
 	return s.db.ExecTransaction(ctx, statements...)
 }
+
+type rhizaEventEngine interface {
+	WatchTip() (<-chan uint64, func(), error)
+	WatchTables(tables ...string) (<-chan uint64, func(), error)
+	EphemeralPublish(ctx context.Context, topic string, payload []byte) error
+	EphemeralSubscribe(topic string) (<-chan []byte, func(), error)
+	EphemeralDrops() uint64
+}
+
+func (s *Store) eventEngine() (rhizaEventEngine, bool) {
+	if s == nil || s.db == nil || s.db.db == nil {
+		return nil, false
+	}
+	eng, ok := s.db.db.(rhizaEventEngine)
+	return eng, ok
+}
+
+// WatchTip subscribes to zero-consensus local apply wakeups from Rhiza v0.54.2.
+func (s *Store) WatchTip() (<-chan uint64, func(), error) {
+	eng, ok := s.eventEngine()
+	if !ok {
+		return nil, nil, rhiza.ErrNotReady
+	}
+	return eng.WatchTip()
+}
+
+// WatchTables subscribes to zero-consensus table-scoped commit wakeups from Rhiza v0.54.2.
+func (s *Store) WatchTables(tables ...string) (<-chan uint64, func(), error) {
+	eng, ok := s.eventEngine()
+	if !ok {
+		return nil, nil, rhiza.ErrNotReady
+	}
+	return eng.WatchTables(tables...)
+}
+
+// EphemeralPublish broadcasts a best-effort non-replicated message across QUIC peers.
+func (s *Store) EphemeralPublish(ctx context.Context, topic string, payload []byte) error {
+	eng, ok := s.eventEngine()
+	if !ok {
+		return rhiza.ErrNotReady
+	}
+	return eng.EphemeralPublish(ctx, topic, payload)
+}
+
+// EphemeralSubscribe receives best-effort non-replicated messages from local/peer QUIC broadcasts.
+func (s *Store) EphemeralSubscribe(topic string) (<-chan []byte, func(), error) {
+	eng, ok := s.eventEngine()
+	if !ok {
+		return nil, nil, rhiza.ErrNotReady
+	}
+	return eng.EphemeralSubscribe(topic)
+}
+
+// EphemeralDrops returns the count of dropped ephemeral messages due to full buffers.
+func (s *Store) EphemeralDrops() uint64 {
+	eng, ok := s.eventEngine()
+	if !ok {
+		return 0
+	}
+	return eng.EphemeralDrops()
+}
