@@ -1,4 +1,4 @@
-FROM mirror.gcr.io/library/golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build-base
+FROM --platform=$BUILDPLATFORM mirror.gcr.io/library/golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build-base
 
 WORKDIR /src
 RUN apt-get update \
@@ -10,9 +10,10 @@ RUN go mod download
 COPY . .
 
 FROM build-base AS build-headless
+ARG TARGETARCH
 RUN rm -rf frontend internal/web
-RUN CGO_ENABLED=0 GOOS=linux go build -tags headless,s3,gcs,azure -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-api ./cmd/ternal-api \
-    && CGO_ENABLED=0 GOOS=linux go build -tags headless,s3,gcs,azure -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-anchor ./cmd/ternal-anchor \
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -tags headless,s3,gcs,azure -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-api ./cmd/ternal-api \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -tags headless,s3,gcs,azure -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-anchor ./cmd/ternal-anchor \
     && install -d -o 65532 -g 65532 -m 0700 /out/data/ternal
 
 FROM scratch AS headless
@@ -29,9 +30,10 @@ USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/ternal-api"]
 
 FROM build-base AS build
+ARG TARGETARCH
 RUN ./frontend/build.sh
-RUN CGO_ENABLED=0 GOOS=linux go build -tags s3,gcs,azure -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-api ./cmd/ternal-api \
-    && CGO_ENABLED=0 GOOS=linux go build -tags s3,gcs,azure -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-anchor ./cmd/ternal-anchor \
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -tags s3,gcs,azure -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-api ./cmd/ternal-api \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -tags s3,gcs,azure -trimpath -ldflags='-s -w -buildid=' -o /out/ternal-anchor ./cmd/ternal-anchor \
     && install -d -o 65532 -g 65532 -m 0700 /out/data/ternal
 
 FROM scratch AS runtime
