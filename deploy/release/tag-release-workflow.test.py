@@ -133,13 +133,14 @@ if re.search(r"(?m)^\s*(?:if|continue-on-error):", probe):
 for required in (
     "IMAGE_NAME: ghcr.io/mrchypark/ternal",
     "HEADLESS_IMAGE_NAME: ghcr.io/mrchypark/ternal-headless",
+    "release-variants:",
+    "OSS_TAGS=",
+    "suffix: -s3",
+    "suffix: -gcs",
+    "suffix: -az",
+    "image: ghcr.io/mrchypark/ternal-headless",
     "target: headless",
-    "${{ env.HEADLESS_IMAGE_NAME }}:${{ github.ref_name }}",
-    "${{ env.HEADLESS_IMAGE_NAME }}:sha-${{ github.sha }}",
-    "headless-image-digest.txt",
-    "headless-sbom-amd64.spdx.json",
-    "headless-sbom-arm64.spdx.json",
-    "headless-signature-verification.json",
+    "${VARIANT_IMAGE}:${{ github.ref_name }}${VARIANT_SUFFIX}",
     "actions: read",
     "packages: write",
     "id-token: write",
@@ -184,12 +185,12 @@ for required in (
 release_tag = "${{ env.IMAGE_NAME }}:${{ github.ref_name }}"
 if workflow.index(release_tag) < workflow.index("cosign verify"):
     raise SystemExit("release tag must be promoted only after scan and sign gates pass")
-headless_release_tag = "${{ env.HEADLESS_IMAGE_NAME }}:${{ github.ref_name }}"
-if workflow.index(headless_release_tag) < workflow.index("cosign verify"):
-    raise SystemExit("headless release tag must be promoted only after scan and sign gates pass")
+variant_release_tag = "${VARIANT_IMAGE}:${{ github.ref_name }}${VARIANT_SUFFIX}"
+if workflow.index(variant_release_tag) < workflow.rindex("cosign verify"):
+    raise SystemExit("variant release tag must be promoted only after scan and sign gates pass")
 
-if workflow.count("-e DOCKER_CONFIG=/auth") != 2:
-    raise SystemExit("both private-registry scanners must use the mounted Docker auth directory")
+if workflow.count("-e DOCKER_CONFIG=/auth") != 4:
+    raise SystemExit("all private-registry scanners (primary + variant matrix) must use the mounted Docker auth directory")
 if "/root/.docker/config.json" in workflow:
     raise SystemExit("scanner authentication must not assume the container runs as root")
 if re.search(r"(?:tar -tzf|unzip -Z1).*\| grep -Eq", workflow):

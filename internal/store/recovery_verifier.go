@@ -7,14 +7,10 @@ import (
 	"os"
 	"path"
 
-	kitlog "github.com/go-kit/log"
 	"github.com/mrchypark/rhiza/pkg/recovery"
 	"github.com/mrchypark/rhiza/pkg/recoveryanchor"
 	"github.com/thanos-io/objstore"
-	"github.com/thanos-io/objstore/providers/azure"
 	"github.com/thanos-io/objstore/providers/filesystem"
-	"github.com/thanos-io/objstore/providers/gcs"
-	"github.com/thanos-io/objstore/providers/s3"
 )
 
 // recoveryStorage is the object-store recipe the anchor service verifies
@@ -74,36 +70,11 @@ func (c recoveryStorage) bucket() (objstore.Bucket, error) {
 func (c recoveryStorage) bucketWithContext(ctx context.Context) (objstore.Bucket, error) {
 	switch c.Provider {
 	case "s3":
-		if c.Bucket == "" {
-			return nil, fmt.Errorf("TERNAL_OBJECT_STORE_BUCKET is required for an s3 recovery store")
-		}
-		return s3.NewBucketWithConfig(kitlog.NewNopLogger(), s3.Config{
-			Bucket: c.Bucket, Endpoint: c.Endpoint, Region: c.Region, Insecure: c.Insecure,
-			AWSSDKAuth: c.AccessKey == "", AccessKey: c.AccessKey, SecretKey: c.SecretKey, SessionToken: c.SessionToken,
-		}, "ternal-anchor", nil)
+		return c.s3Bucket()
 	case "gcs":
-		if c.Bucket == "" {
-			return nil, fmt.Errorf("TERNAL_OBJECT_STORE_BUCKET is required for a gcs recovery store")
-		}
-		config := gcs.DefaultConfig
-		config.Bucket = c.Bucket
-		return gcs.NewBucketWithConfig(ctx, kitlog.NewNopLogger(), config, "ternal-anchor", nil)
+		return c.gcsBucket(ctx)
 	case "azure":
-		if c.azureErr != nil {
-			return nil, c.azureErr
-		}
-		if c.Bucket == "" || c.Endpoint != "" || c.Insecure {
-			return nil, fmt.Errorf("Azure requires a container and rejects generic endpoint/insecure overrides")
-		}
-		a, err := c.Azure.normalized()
-		if err != nil {
-			return nil, err
-		}
-		bucket, err := azure.NewBucketWithConfig(kitlog.NewNopLogger(), a.bucketConfig(c.Bucket), "ternal-anchor", nil)
-		if err != nil {
-			return nil, fmt.Errorf("initialize Azure recovery store")
-		}
-		return bucket, nil
+		return c.azureBucket()
 	case "filesystem":
 		dir := c.Dir
 		if dir == "" {
