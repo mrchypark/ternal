@@ -217,6 +217,7 @@ func (s *Server) Router() http.Handler {
 	})
 
 	r.With(auth.RequireAuth, auth.RequireAdmin(s.auth.AdminGroup)).Get("/audit", s.handleListAuditEvents)
+	r.With(auth.RequireAuth).Get("/events", s.handleEvents)
 
 	r.Route("/agents", func(r chi.Router) {
 		r.Post("/heartbeat", s.handleHeartbeat)
@@ -256,7 +257,12 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	_, _ = w.Write([]byte("# HELP ternal_up Whether the Ternal API process is serving requests.\n# TYPE ternal_up gauge\nternal_up 1\n"))
+	drops := s.store.EphemeralDrops()
+	_, _ = fmt.Fprintf(w,
+		"# HELP ternal_up Whether the Ternal API process is serving requests.\n# TYPE ternal_up gauge\nternal_up 1\n"+
+			"# HELP ternal_rhiza_ephemeral_drops Total Rhiza ephemeral pub/sub messages dropped due to full subscriber buffers.\n# TYPE ternal_rhiza_ephemeral_drops counter\nternal_rhiza_ephemeral_drops %d\n",
+		drops,
+	)
 }
 
 func (s *Server) handleOIDCConfig(w http.ResponseWriter, r *http.Request) {
@@ -877,9 +883,119 @@ func (s *Server) handleKeyStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "grant not found")
 		return
 	}
+	if !grant.KeyInstalled && r.URL.Query().Get("wait") == "1" {
+		if ch, cancel, err := s.store.WatchTables("authorized_keys_snapshots", "authorized_keys_snapshot_grants", "access_grants"); err == nil {
+			defer cancel()
+			timer := time.NewTimer(25 * time.Second)
+			defer timer.Stop()
+			for !grant.KeyInstalled {
+				select {
+				case <-r.Context().Done():
+					return
+				case <-timer.C:
+					goto respond
+				case _, ok := <-ch:
+					if !ok {
+						goto respond
+					}
+					updated, err := s.store.GetAccessGrant(r.Context(), id)
+					if err != nil || updated == nil {
+						goto respond
+					}
+					grant = updated
+				}
+			}
+		}
+	}
+respond:
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"installed": grant.KeyInstalled,
 	})
+}
+
+func tablesForView(view string) ([]string, bool) {
+	switch view {
+	case "", "hosts":
+		return []string{"hosts", "devices"}, false
+	case "keys":
+		return []string{"ssh_keys"}, false
+	case "policies":
+		return []string{"policies"}, true
+	case "access":
+		return []string{"access_grants", "access_requests"}, false
+	case "audit":
+		return []string{"audit_events"}, true
+	default:
+		return nil, false
+	}
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	view := r.URL.Query().Get("view")
+	if view == "" {
+		view = "hosts"
+	}
+	tables, adminOnly := tablesForView(view)
+	if len(tables) == 0 {
+		writeError(w, http.StatusBadRequest, "unknown event view")
+		return
+	}
+	identity := auth.GetAuth(r)
+	if adminOnly && !identity.IsAdmin {
+		writeError(w, http.StatusForbidden, "administrator access required")
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+	watchCh, cancelWatch, err := s.store.WatchTables(tables...)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "event stream unavailable")
+		return
+	}
+	defer cancelWatch()
+
+	var presenceCh <-chan []byte
+	if view == "hosts" {
+		if ch, cancelPresence, err := s.store.EphemeralSubscribe("presence:hosts"); err == nil {
+			defer cancelPresence()
+			presenceCh = ch
+		}
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	_, _ = fmt.Fprintf(w, "event: ready\ndata: {\"view\":%q}\n\n", view)
+	flusher.Flush()
+
+	keepalive := time.NewTicker(25 * time.Second)
+	defer keepalive.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case tip, open := <-watchCh:
+			if !open {
+				return
+			}
+			_, _ = fmt.Fprintf(w, "event: update\ndata: {\"tip\":%d,\"view\":%q}\n\n", tip, view)
+			flusher.Flush()
+		case payload, open := <-presenceCh:
+			if !open {
+				presenceCh = nil
+				continue
+			}
+			_, _ = fmt.Fprintf(w, "event: presence\ndata: %s\n\n", string(payload))
+			flusher.Flush()
+		case <-keepalive.C:
+			_, _ = w.Write([]byte(": keepalive\n\n"))
+			flusher.Flush()
+		}
+	}
 }
 
 func (s *Server) handleListAccessGrants(w http.ResponseWriter, r *http.Request) {
@@ -1137,6 +1253,13 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if presence, err := json.Marshal(map[string]any{
+		"host_id": device.HostID,
+		"status":  req.Status,
+		"ts":      time.Now().Unix(),
+	}); err == nil {
+		_ = s.store.EphemeralPublish(r.Context(), "presence:hosts", presence)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -1161,6 +1284,33 @@ func (s *Server) handleAgentAuthorizedKeys(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
+	if r.URL.Query().Get("wait") == "1" {
+		if afterGen, parseErr := strconv.ParseInt(r.URL.Query().Get("after_generation"), 10, 64); parseErr == nil && afterGen >= 0 && generation == afterGen {
+			if ch, cancel, watchErr := s.store.WatchTables("access_grants", "ssh_keys", "devices", "hosts"); watchErr == nil {
+				defer cancel()
+				timer := time.NewTimer(25 * time.Second)
+				defer timer.Stop()
+				for generation == afterGen {
+					select {
+					case <-r.Context().Done():
+						return
+					case <-timer.C:
+						goto sendSnapshot
+					case _, ok := <-ch:
+						if !ok {
+							goto sendSnapshot
+						}
+						nextBody, nextDigest, nextGen, pubErr := s.store.PublishAuthorizedKeysSnapshot(r.Context(), device.HostID, sshUser)
+						if pubErr != nil {
+							goto sendSnapshot
+						}
+						body, digestHex, generation = nextBody, nextDigest, nextGen
+					}
+				}
+			}
+		}
+	}
+sendSnapshot:
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Ternal-Authorized-Keys-Generation", fmt.Sprint(generation))
 	w.Header().Set("X-Ternal-Authorized-Keys-Sha256", digestHex)

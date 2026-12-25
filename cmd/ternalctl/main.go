@@ -815,8 +815,11 @@ func getProxyHost(client *http.Client, apiURL string, session *Session, hostID s
 
 func waitForKeyGrant(client *http.Client, apiURL string, session *Session, grantID string) error {
 	deadline := time.Now().Add(keyGrantWaitTimeout)
-	for {
-		req, err := http.NewRequest("GET", apiURL+"/access/grants/"+url.PathEscape(grantID)+"/key-status", nil)
+	for attempt := 0; ; attempt++ {
+		if attempt == 1 {
+			fmt.Fprintln(os.Stderr, "Waiting for host agent to install SSH key...")
+		}
+		req, err := http.NewRequest("GET", apiURL+"/access/grants/"+url.PathEscape(grantID)+"/key-status?wait=1", nil)
 		if err != nil {
 			return err
 		}

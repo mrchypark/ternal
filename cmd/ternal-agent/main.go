@@ -289,6 +289,10 @@ func purgeLegacyAuthorizedKeys(path string) (bool, error) {
 }
 
 func syncAuthorizedKeys(ctx context.Context, cfg config, path string) error {
+	return syncAuthorizedKeysMode(ctx, cfg, path, false)
+}
+
+func syncAuthorizedKeysMode(ctx context.Context, cfg config, path string, wait bool) error {
 	if path == "" {
 		return errors.New("TERNAL_AGENT_AUTHORIZED_KEYS_PATH is required")
 	}
@@ -306,10 +310,19 @@ func syncAuthorizedKeys(ctx context.Context, cfg config, path string) error {
 	if err != nil {
 		return err
 	}
+	statePath := path + ".ternal-state"
+	current, err := readAuthorizedKeysState(statePath)
+	if err != nil {
+		return err
+	}
 	timestamp := time.Now().Unix()
 	payload := deviceauth.AuthorizedKeysPayload(identity.Serial, endpointID, identity.HostKeyFingerprint, timestamp, cfg.SSHUser)
 	headers := signedHeaders(identity, endpointID, timestamp, deviceauth.Sign(private, payload))
-	response, err := request(ctx, cfg.APIURL, http.MethodGet, "/agents/authorized-keys?ssh_user="+url.QueryEscape(cfg.SSHUser), nil, headers)
+	endpoint := "/agents/authorized-keys?ssh_user=" + url.QueryEscape(cfg.SSHUser)
+	if wait && current != nil && current.Generation >= 0 {
+		endpoint += "&wait=1&after_generation=" + strconv.FormatInt(current.Generation, 10)
+	}
+	response, err := request(ctx, cfg.APIURL, http.MethodGet, endpoint, nil, headers)
 	if err != nil {
 		return err
 	}
@@ -333,11 +346,6 @@ func syncAuthorizedKeys(ctx context.Context, cfg config, path string) error {
 		return errors.New("invalid authorized_keys generation")
 	}
 	if err := validateAuthorizedKeys(body); err != nil {
-		return err
-	}
-	statePath := path + ".ternal-state"
-	current, err := readAuthorizedKeysState(statePath)
-	if err != nil {
 		return err
 	}
 	if current != nil && (generation < current.Generation || (generation == current.Generation && digestHex != current.SHA256)) {
@@ -431,14 +439,36 @@ func supervise(parent context.Context, cfg config) error {
 			_ = writeStatus(cfg.StatusFile, runtimeStatus{Service: "revoked", EndpointID: endpointID, Child: "stopped", LastError: "device authorization revoked", UpdatedAt: time.Now().Unix()})
 			return err
 		}
+		watchCtx, cancelWatch := context.WithCancel(ctx)
+		if cfg.AuthorizedKeysPath != "" {
+			go func() {
+				for {
+					if watchCtx.Err() != nil {
+						return
+					}
+					if err := syncAuthorizedKeysMode(watchCtx, cfg, cfg.AuthorizedKeysPath, true); err != nil {
+						if isUnauthorized(err) || watchCtx.Err() != nil {
+							return
+						}
+						select {
+						case <-watchCtx.Done():
+							return
+						case <-time.After(cfg.RestartBackoff):
+						}
+					}
+				}
+			}()
+		}
 		for {
 			select {
 			case <-ctx.Done():
+				cancelWatch()
 				ticker.Stop()
 				_ = stopChild(child, exit, childShutdownGrace)
 				_ = writeStatus(cfg.StatusFile, runtimeStatus{Service: "stopped", EndpointID: endpointID, Child: "stopped", UpdatedAt: time.Now().Unix()})
 				return nil
 			case childErr := <-exit:
+				cancelWatch()
 				ticker.Stop()
 				_ = writeStatus(cfg.StatusFile, runtimeStatus{Service: "degraded", EndpointID: endpointID, Child: "exited", LastError: exitLabel(childErr), UpdatedAt: time.Now().Unix()})
 				select {
@@ -450,6 +480,7 @@ func supervise(parent context.Context, cfg config) error {
 			case <-ticker.C:
 				heartbeatErr := syncControlPlane(ctx, cfg, "healthy")
 				if isUnauthorized(heartbeatErr) {
+					cancelWatch()
 					ticker.Stop()
 					_ = stopChild(child, exit, childShutdownGrace)
 					_ = writeStatus(cfg.StatusFile, runtimeStatus{Service: "revoked", EndpointID: endpointID, Child: "stopped", LastError: "device authorization revoked", UpdatedAt: time.Now().Unix()})
