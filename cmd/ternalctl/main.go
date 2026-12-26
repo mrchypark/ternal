@@ -30,10 +30,11 @@ const (
 )
 
 type Session struct {
-	Cookie    string `json:"cookie"`
-	CSRFToken string `json:"csrf_token"`
-	ExpiresAt int64  `json:"expires_at"`
-	APIURL    string `json:"api_url"`
+	Cookie      string `json:"cookie"`
+	CSRFToken   string `json:"csrf_token"`
+	BearerToken string `json:"-"`
+	ExpiresAt   int64  `json:"expires_at"`
+	APIURL      string `json:"api_url"`
 }
 
 type Host struct {
@@ -446,6 +447,7 @@ func printUsage() {
 	fmt.Println("")
 	fmt.Println("environment:")
 	fmt.Printf("  TERNAL_API_URL        Ternal API base URL (default %s)\n", defaultAPIURL)
+	fmt.Println("  TERNAL_AUTH_TOKEN     Bearer JWT (skips session login in jwt/OIDC mode)")
 	fmt.Println("  TERNAL_TRANSPORT_BIN  Path to the pigeons transport binary")
 	fmt.Println("")
 	fmt.Println("run 'ternalctl <command> --help' for details on a specific command.")
@@ -1132,6 +1134,10 @@ func postJSONResponse(client *http.Client, url string, body interface{}) (map[st
 }
 
 func addSession(req *http.Request, session *Session) {
+	if session.BearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+session.BearerToken)
+		return
+	}
 	req.AddCookie(&http.Cookie{Name: "ternal_session", Value: session.Cookie})
 }
 
@@ -1170,6 +1176,9 @@ func sessionPathFor(origin string) (string, error) {
 }
 
 func loadSession() (*Session, error) {
+	if token := strings.TrimSpace(os.Getenv("TERNAL_AUTH_TOKEN")); token != "" {
+		return &Session{BearerToken: token, ExpiresAt: time.Now().Add(time.Minute).Unix()}, nil
+	}
 	if cookie := os.Getenv("TERNAL_SESSION_COOKIE"); cookie != "" {
 		return &Session{Cookie: cookie, CSRFToken: os.Getenv("TERNAL_CSRF_TOKEN"), ExpiresAt: time.Now().Add(time.Minute).Unix()}, nil
 	}

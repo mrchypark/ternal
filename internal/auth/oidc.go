@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -19,11 +20,19 @@ import (
 	"golang.org/x/oauth2"
 )
 
-const oidcScope = "openid groups"
+const (
+	oidcScope          = "openid groups"
+	maxBearerTokenSize = 16 << 10
+)
 
 type OIDCClient struct {
 	config OIDCConfig
 	client *http.Client
+
+	providerMu       sync.Mutex
+	cachedProvider   *oidc.Provider
+	cachedMetadata   providerMetadata
+	providerCachedAt time.Time
 }
 
 type ProviderError struct {
@@ -179,11 +188,29 @@ func (c *OIDCClient) PollDevice(ctx context.Context, deviceCode string) (*UserCl
 	return claims, token.Expiry, err
 }
 
+// VerifyBearerToken validates a raw OIDC JWT (e.g. issued by Goauthy or a
+// SPIFFE OIDC issuer) against the configured issuer's JWKS and audience.
+func (c *OIDCClient) VerifyBearerToken(ctx context.Context, rawToken string) (*UserClaims, error) {
+	if rawToken == "" || len(rawToken) > maxBearerTokenSize {
+		return nil, errors.New("invalid bearer token")
+	}
+	ctx = c.requestContext(ctx)
+	provider, _, err := c.cachedOIDCProvider(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.verifyRawToken(ctx, provider, rawToken, "")
+}
+
 func (c *OIDCClient) verifyToken(ctx context.Context, provider *oidc.Provider, token *oauth2.Token, expectedNonce string) (*UserClaims, error) {
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok || rawIDToken == "" {
 		return nil, errors.New("provider omitted id_token")
 	}
+	return c.verifyRawToken(ctx, provider, rawIDToken, expectedNonce)
+}
+
+func (c *OIDCClient) verifyRawToken(ctx context.Context, provider *oidc.Provider, rawIDToken, expectedNonce string) (*UserClaims, error) {
 	idToken, err := provider.Verifier(&oidc.Config{ClientID: c.config.ClientID}).Verify(ctx, rawIDToken)
 	if err != nil {
 		return nil, errors.New("invalid id_token")
@@ -301,6 +328,27 @@ func validateAudienceAndAuthorizedParty(raw map[string]json.RawMessage, clientID
 		return errors.New("invalid id_token authorized party")
 	}
 	return nil
+}
+
+func (c *OIDCClient) cachedOIDCProvider(ctx context.Context) (*oidc.Provider, providerMetadata, error) {
+	c.providerMu.Lock()
+	if c.cachedProvider != nil && time.Since(c.providerCachedAt) < 10*time.Minute {
+		p, m := c.cachedProvider, c.cachedMetadata
+		c.providerMu.Unlock()
+		return p, m, nil
+	}
+	c.providerMu.Unlock()
+
+	p, m, err := c.provider(ctx)
+	if err != nil {
+		return nil, providerMetadata{}, err
+	}
+	c.providerMu.Lock()
+	c.cachedProvider = p
+	c.cachedMetadata = m
+	c.providerCachedAt = time.Now()
+	c.providerMu.Unlock()
+	return p, m, nil
 }
 
 func (c *OIDCClient) provider(ctx context.Context) (*oidc.Provider, providerMetadata, error) {

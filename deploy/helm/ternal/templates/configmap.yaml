@@ -124,7 +124,9 @@ data:
 {{- end }}
   TERNAL_OIDC_ISSUER: {{ required "oidc.issuer is required" $oidcIssuer | quote }}
   TERNAL_OIDC_CLIENT_ID: {{ required "oidc.clientId is required" .Values.oidc.clientId | quote }}
+{{- if ne (default "session" (default dict .Values.auth).mode) "jwt" }}
   TERNAL_OIDC_REDIRECT_URL: {{ required "oidc.redirectUrl is required" .Values.oidc.redirectUrl | quote }}
+{{- end }}
   TERNAL_OIDC_ADMIN_GROUP: {{ required "oidc.adminGroup is required" .Values.oidc.adminGroup | quote }}
   TERNAL_OIDC_GROUPS_CLAIM: {{ required "oidc.groupsClaim is required" .Values.oidc.groupsClaim | quote }}
   TERNAL_OIDC_POLICY_CLAIMS: {{ join "," .Values.oidc.policyClaims | quote }}
@@ -132,6 +134,10 @@ data:
   TERNAL_DEV_HEADERS: {{ ternary "1" "0" .Values.devHeaders | quote }}
   TERNAL_AGENT_RELAY_URLS: {{ $relayUrls | quote }}
   TERNAL_AGENT_EXTRA_RELAY_URLS: {{ .Values.transport.extraRelayUrls | quote }}
+{{- $auth := default dict .Values.auth -}}
+{{- if eq (default "session" $auth.mode) "jwt" }}
+  TERNAL_AUTH_MODE: "jwt"
+{{- end }}
 {{- $ui := default dict .Values.ui -}}
 {{- if and (hasKey $ui "enabled") (not $ui.enabled) }}
   TERNAL_UI_ENABLED: "false"

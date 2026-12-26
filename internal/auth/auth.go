@@ -16,6 +16,8 @@ import (
 )
 
 const (
+	AuthModeSession        = "session"
+	AuthModeJWT            = "jwt"
 	SessionCookie          = "ternal_session"
 	OIDCStateCookie        = "ternal_oidc_state"
 	CSRFHeader             = "X-CSRF-Token"
@@ -23,6 +25,7 @@ const (
 )
 
 type OIDCConfig struct {
+	Mode         string
 	Issuer       string
 	ClientID     string
 	ClientSecret string
@@ -30,6 +33,14 @@ type OIDCConfig struct {
 	AdminGroup   string
 	GroupsClaim  string
 	PolicyClaims []string
+}
+
+func (c OIDCConfig) EffectiveMode() string {
+	mode := strings.ToLower(strings.TrimSpace(c.Mode))
+	if mode == "" {
+		return AuthModeSession
+	}
+	return mode
 }
 
 const (
@@ -49,6 +60,10 @@ var reservedPolicyClaims = map[string]struct{}{
 }
 
 func (c OIDCConfig) Validate() error {
+	mode := c.EffectiveMode()
+	if mode != AuthModeSession && mode != AuthModeJWT {
+		return fmt.Errorf("TERNAL_AUTH_MODE must be %q or %q", AuthModeSession, AuthModeJWT)
+	}
 	issuer, err := url.Parse(c.Issuer)
 	if err != nil || issuer.Scheme == "" || issuer.Host == "" || issuer.RawQuery != "" || issuer.Fragment != "" {
 		return fmt.Errorf("invalid OIDC issuer")
@@ -56,15 +71,20 @@ func (c OIDCConfig) Validate() error {
 	if issuer.Scheme != "https" && !(issuer.Scheme == "http" && isLoopbackHost(issuer.Hostname())) {
 		return fmt.Errorf("OIDC issuer must use HTTPS outside loopback development")
 	}
-	if c.ClientID == "" || len(c.ClientID) > 256 || c.ClientSecret == "" || len(c.ClientSecret) > 4096 {
-		return fmt.Errorf("OIDC client credentials are required")
+	if c.ClientID == "" || len(c.ClientID) > 256 {
+		return fmt.Errorf("OIDC client_id is required")
 	}
-	redirect, err := url.Parse(c.RedirectURL)
-	if err != nil || redirect.Scheme == "" || redirect.Host == "" || redirect.RawQuery != "" || redirect.Fragment != "" {
-		return fmt.Errorf("invalid OIDC redirect URL")
-	}
-	if redirect.Scheme != "https" && !(redirect.Scheme == "http" && isLoopbackHost(redirect.Hostname())) {
-		return fmt.Errorf("OIDC redirect URL must use HTTPS outside loopback development")
+	if mode != AuthModeJWT {
+		if c.ClientSecret == "" || len(c.ClientSecret) > 4096 {
+			return fmt.Errorf("OIDC client credentials are required")
+		}
+		redirect, err := url.Parse(c.RedirectURL)
+		if err != nil || redirect.Scheme == "" || redirect.Host == "" || redirect.RawQuery != "" || redirect.Fragment != "" {
+			return fmt.Errorf("invalid OIDC redirect URL")
+		}
+		if redirect.Scheme != "https" && !(redirect.Scheme == "http" && isLoopbackHost(redirect.Hostname())) {
+			return fmt.Errorf("OIDC redirect URL must use HTTPS outside loopback development")
+		}
 	}
 	if c.AdminGroup == "" || c.GroupsClaim == "" {
 		return fmt.Errorf("OIDC group configuration is required")
@@ -147,13 +167,15 @@ type SessionData struct {
 }
 
 type AuthContext struct {
-	User      UserClaims
-	IsAdmin   bool
-	CSRFToken string
+	User       UserClaims
+	IsAdmin    bool
+	CSRFToken  string
+	BearerAuth bool
 }
 
 func OIDCConfigFromEnv() OIDCConfig {
 	return OIDCConfig{
+		Mode:         getEnv("TERNAL_AUTH_MODE", AuthModeSession),
 		Issuer:       getEnv("TERNAL_OIDC_ISSUER", "http://localhost:8080/auth/v1/"),
 		ClientID:     getEnv("TERNAL_OIDC_CLIENT_ID", "ternal"),
 		ClientSecret: os.Getenv("TERNAL_OIDC_CLIENT_SECRET"),
@@ -293,32 +315,68 @@ func GetSessionFromRequest(r *http.Request, key string) (*SessionData, error) {
 	return VerifySession(cookie.Value, key)
 }
 
+type AuthMiddlewareOptions struct {
+	SessionKey     string
+	DevHeaders     bool
+	AdminGroup     string
+	ExpectedIssuer string
+	JWTOnly        bool
+	Revoked        func(context.Context, string) (bool, error)
+	VerifyBearer   func(context.Context, string) (*UserClaims, error)
+}
+
 func AuthMiddleware(sessionKey string, devHeaders bool, adminGroups ...string) func(http.Handler) http.Handler {
 	adminGroup := "ternal-admins"
 	if len(adminGroups) > 0 && adminGroups[0] != "" {
 		adminGroup = adminGroups[0]
 	}
-	return authMiddleware(sessionKey, devHeaders, adminGroup, "", nil)
+	return AuthMiddlewareWithOptions(AuthMiddlewareOptions{
+		SessionKey: sessionKey,
+		DevHeaders: devHeaders,
+		AdminGroup: adminGroup,
+	})
 }
 
 func AuthMiddlewareWithRevocation(sessionKey string, devHeaders bool, adminGroup, expectedIssuer string, revoked func(context.Context, string) (bool, error)) func(http.Handler) http.Handler {
-	if adminGroup == "" {
-		adminGroup = "ternal-admins"
+	return AuthMiddlewareWithOptions(AuthMiddlewareOptions{
+		SessionKey:     sessionKey,
+		DevHeaders:     devHeaders,
+		AdminGroup:     adminGroup,
+		ExpectedIssuer: expectedIssuer,
+		Revoked:        revoked,
+	})
+}
+
+func AuthMiddlewareWithOptions(opts AuthMiddlewareOptions) func(http.Handler) http.Handler {
+	if opts.AdminGroup == "" {
+		opts.AdminGroup = "ternal-admins"
 	}
-	return authMiddleware(sessionKey, devHeaders, adminGroup, expectedIssuer, revoked)
+	return authMiddlewareWithClock(opts, time.Now)
 }
 
-func authMiddleware(sessionKey string, devHeaders bool, adminGroup, expectedIssuer string, revoked func(context.Context, string) (bool, error)) func(http.Handler) http.Handler {
-	return authMiddlewareWithClock(sessionKey, devHeaders, adminGroup, expectedIssuer, revoked, time.Now)
+func extractBearerToken(r *http.Request) (string, bool) {
+	raw := strings.TrimSpace(r.Header.Get("Authorization"))
+	if raw == "" {
+		return "", false
+	}
+	if len(raw) < 7 || !strings.EqualFold(raw[:7], "Bearer ") {
+		return "", false
+	}
+	token := strings.TrimSpace(raw[7:])
+	if token == "" {
+		return "", false
+	}
+	return token, true
 }
 
-func authMiddlewareWithClock(sessionKey string, devHeaders bool, adminGroup, expectedIssuer string, revoked func(context.Context, string) (bool, error), now func() time.Time) func(http.Handler) http.Handler {
+func authMiddlewareWithClock(opts AuthMiddlewareOptions, now func() time.Time) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var claims *UserClaims
 			var csrfToken string
+			var bearerAuth bool
 
-			if devHeaders {
+			if opts.DevHeaders {
 				if user := r.Header.Get("X-Ternal-User"); user != "" {
 					groups := strings.Split(r.Header.Get("X-Ternal-Groups"), ",")
 					claims = &UserClaims{Subject: user, Groups: groups}
@@ -327,31 +385,45 @@ func authMiddlewareWithClock(sessionKey string, devHeaders bool, adminGroup, exp
 			}
 
 			if claims == nil {
-				cookie, cookieErr := r.Cookie(SessionCookie)
-				if cookieErr == nil {
-					session, err := verifySessionAt(cookie.Value, sessionKey, now())
-					if err == nil && expectedIssuer != "" && !constantEqual(session.User.Issuer, expectedIssuer) {
-						err = fmt.Errorf("session issuer mismatch")
-					}
-					if err == nil && revoked != nil {
+				if token, hasBearer := extractBearerToken(r); hasBearer {
+					if opts.VerifyBearer != nil {
 						ctx, cancel := context.WithTimeout(r.Context(), revocationCheckTimeout)
-						blocked, err := revoked(ctx, cookie.Value)
+						verified, err := opts.VerifyBearer(ctx, token)
 						cancel()
-						if err != nil {
-							http.Error(w, "Session validation unavailable.", http.StatusServiceUnavailable)
-							return
-						}
-						if blocked {
-							next.ServeHTTP(w, r)
-							return
+						if err == nil && verified != nil {
+							claims = verified
+							bearerAuth = true
 						}
 					}
-					if err == nil && session.ExpiresAt <= now().Unix() {
-						err = fmt.Errorf("session expired during validation")
-					}
-					if err == nil {
-						claims = &session.User
-						csrfToken = session.CSRFToken
+					// Never fall back to an ambient session cookie when an
+					// explicit Authorization: Bearer header was supplied.
+				} else if !opts.JWTOnly {
+					cookie, cookieErr := r.Cookie(SessionCookie)
+					if cookieErr == nil {
+						session, err := verifySessionAt(cookie.Value, opts.SessionKey, now())
+						if err == nil && opts.ExpectedIssuer != "" && !constantEqual(session.User.Issuer, opts.ExpectedIssuer) {
+							err = fmt.Errorf("session issuer mismatch")
+						}
+						if err == nil && opts.Revoked != nil {
+							ctx, cancel := context.WithTimeout(r.Context(), revocationCheckTimeout)
+							blocked, err := opts.Revoked(ctx, cookie.Value)
+							cancel()
+							if err != nil {
+								http.Error(w, "Session validation unavailable.", http.StatusServiceUnavailable)
+								return
+							}
+							if blocked {
+								next.ServeHTTP(w, r)
+								return
+							}
+						}
+						if err == nil && session.ExpiresAt <= now().Unix() {
+							err = fmt.Errorf("session expired during validation")
+						}
+						if err == nil {
+							claims = &session.User
+							csrfToken = session.CSRFToken
+						}
 					}
 				}
 			}
@@ -359,15 +431,16 @@ func authMiddlewareWithClock(sessionKey string, devHeaders bool, adminGroup, exp
 			if claims != nil {
 				isAdmin := false
 				for _, group := range claims.Groups {
-					if group == adminGroup {
+					if group == opts.AdminGroup {
 						isAdmin = true
 						break
 					}
 				}
 				ctx := context.WithValue(r.Context(), authContextKey{}, &AuthContext{
-					User:      *claims,
-					IsAdmin:   isAdmin,
-					CSRFToken: csrfToken,
+					User:       *claims,
+					IsAdmin:    isAdmin,
+					CSRFToken:  csrfToken,
+					BearerAuth: bearerAuth,
 				})
 				next.ServeHTTP(w, r.WithContext(ctx))
 			} else {
@@ -417,6 +490,10 @@ func RequireCSRF(next http.Handler) http.Handler {
 			return
 		}
 		if r.Method == "POST" || r.Method == "PUT" || r.Method == "DELETE" {
+			if auth.BearerAuth {
+				next.ServeHTTP(w, r)
+				return
+			}
 			if !browserRequestOriginAllowed(r) {
 				http.Error(w, `{"error":"invalid request origin"}`, http.StatusForbidden)
 				return
