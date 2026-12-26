@@ -132,7 +132,7 @@ func (s *Server) ValidateRuntime(bind string) error {
 		return fmt.Errorf("TERNAL_DEV_HEADERS requires a loopback bind")
 	}
 	if !s.devHeaders {
-		if os.Getenv("TERNAL_SESSION_KEY") == "" {
+		if s.auth.EffectiveMode() != auth.AuthModeJWT && os.Getenv("TERNAL_SESSION_KEY") == "" {
 			return fmt.Errorf("TERNAL_SESSION_KEY is required")
 		}
 		if s.oidcErr != nil {
@@ -182,12 +182,26 @@ func (s *Server) Router() http.Handler {
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
-	r.Use(auth.AuthMiddlewareWithRevocation(s.sessionKey, s.devHeaders, s.auth.AdminGroup, s.auth.Issuer, func(ctx context.Context, cookie string) (bool, error) {
-		if s.store == nil {
-			return false, nil
+	jwtOnly := s.auth.EffectiveMode() == auth.AuthModeJWT
+	authOpts := auth.AuthMiddlewareOptions{
+		SessionKey:     s.sessionKey,
+		DevHeaders:     s.devHeaders,
+		AdminGroup:     s.auth.AdminGroup,
+		ExpectedIssuer: s.auth.Issuer,
+		JWTOnly:        jwtOnly,
+	}
+	if s.oidc != nil {
+		authOpts.VerifyBearer = s.oidc.VerifyBearerToken
+	}
+	if !jwtOnly {
+		authOpts.Revoked = func(ctx context.Context, cookie string) (bool, error) {
+			if s.store == nil {
+				return false, nil
+			}
+			return s.store.SessionRevoked(ctx, cookie)
 		}
-		return s.store.SessionRevoked(ctx, cookie)
-	}))
+	}
+	r.Use(auth.AuthMiddlewareWithOptions(authOpts))
 
 	s.mountUI(r)
 
@@ -387,12 +401,17 @@ func (s *Server) handleOIDCConfig(w http.ResponseWriter, r *http.Request) {
 		"admin_group":  s.auth.AdminGroup,
 		"groups_claim": s.auth.GroupsClaim,
 		"dev_headers":  s.devHeaders,
+		"auth_mode":    s.auth.EffectiveMode(),
 		"authz_mode":   s.authz.Mode(),
 		"ui_enabled":   s.uiEnabled,
 	})
 }
 
 func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
+	if s.auth.EffectiveMode() == auth.AuthModeJWT {
+		writeError(w, http.StatusNotImplemented, "session login is disabled in jwt auth mode")
+		return
+	}
 	if s.oidcErr != nil {
 		writeError(w, http.StatusServiceUnavailable, "OIDC is not configured")
 		return
@@ -407,6 +426,10 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
+	if s.auth.EffectiveMode() == auth.AuthModeJWT {
+		writeError(w, http.StatusNotImplemented, "session login is disabled in jwt auth mode")
+		return
+	}
 	if s.oidcErr != nil {
 		writeError(w, http.StatusServiceUnavailable, "OIDC is not configured")
 		return
@@ -432,6 +455,10 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
+	if s.auth.EffectiveMode() == auth.AuthModeJWT {
+		writeError(w, http.StatusNotImplemented, "session login is disabled in jwt auth mode")
+		return
+	}
 	if s.oidcErr != nil {
 		writeError(w, http.StatusServiceUnavailable, "OIDC is not configured")
 		return
@@ -445,6 +472,10 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
+	if s.auth.EffectiveMode() == auth.AuthModeJWT {
+		writeError(w, http.StatusNotImplemented, "session login is disabled in jwt auth mode")
+		return
+	}
 	if s.oidcErr != nil {
 		writeError(w, http.StatusServiceUnavailable, "OIDC is not configured")
 		return
@@ -478,6 +509,10 @@ func (s *Server) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if s.auth.EffectiveMode() == auth.AuthModeJWT {
+		writeError(w, http.StatusNotImplemented, "session logout is disabled in jwt auth mode")
+		return
+	}
 	cookie, err := r.Cookie(auth.SessionCookie)
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "unauthorized")

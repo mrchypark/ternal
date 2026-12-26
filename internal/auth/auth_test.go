@@ -88,10 +88,14 @@ func TestAuthMiddlewareRechecksExpiryAfterRevocationLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	checks := 0
-	handler := authMiddlewareWithClock(key, false, "ternal-admins", "", func(context.Context, string) (bool, error) {
-		checks++
-		clock = time.Unix(expiresAt, 0)
-		return false, nil
+	handler := authMiddlewareWithClock(AuthMiddlewareOptions{
+		SessionKey: key,
+		AdminGroup: "ternal-admins",
+		Revoked: func(context.Context, string) (bool, error) {
+			checks++
+			clock = time.Unix(expiresAt, 0)
+			return false, nil
+		},
 	}, func() time.Time { return clock })(RequireAuth(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Fatal("session expired during revocation lookup reached protected handler")
 	})))
@@ -580,5 +584,127 @@ func writeTestJSON(t *testing.T, w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(value); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestOIDCConfigJWTModeRequiresNoSecretOrRedirect(t *testing.T) {
+	cfg := OIDCConfig{
+		Mode:        AuthModeJWT,
+		Issuer:      "https://auth.example.com/auth/v1/",
+		ClientID:    "ternal",
+		AdminGroup:  "ternal-admins",
+		GroupsClaim: "groups",
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid JWT OIDCConfig rejected: %v", err)
+	}
+	cfg.Mode = "invalid-mode"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("invalid TERNAL_AUTH_MODE accepted")
+	}
+}
+
+func TestBearerJWTVerificationAndJWTOnlyMiddleware(t *testing.T) {
+	publicKey, privateKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			writeTestJSON(t, w, map[string]any{
+				"issuer": server.URL, "jwks_uri": server.URL + "/jwks",
+				"id_token_signing_alg_values_supported": []string{"EdDSA"},
+			})
+		case "/jwks":
+			writeTestJSON(t, w, map[string]any{"keys": []map[string]any{{
+				"kty": "OKP", "crv": "Ed25519", "use": "sig", "alg": "EdDSA", "kid": "test",
+				"x": base64.RawURLEncoding.EncodeToString(publicKey),
+			}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := NewOIDCClient(OIDCConfig{
+		Mode: AuthModeJWT, Issuer: server.URL, ClientID: "ternal",
+		AdminGroup: "ternal-admins", GroupsClaim: "groups", PolicyClaims: []string{"team"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	validJWT := signedTestIDToken(t, privateKey, map[string]any{
+		"iss": server.URL, "sub": "alice", "aud": "ternal",
+		"exp": time.Now().Add(time.Minute).Unix(), "iat": time.Now().Unix(),
+		"groups": []string{"ternal-admins"}, "team": "platform",
+	})
+
+	sessionKey := strings.Repeat("k", 32)
+	validCookie, err := SignSession(SessionData{
+		User:      UserClaims{Issuer: server.URL, Subject: "cookie-user", Groups: []string{"ternal-admins"}},
+		CSRFToken: "csrf", ExpiresAt: time.Now().Add(time.Minute).Unix(),
+	}, sessionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	revocationCalled := false
+	handler := AuthMiddlewareWithOptions(AuthMiddlewareOptions{
+		SessionKey:     sessionKey,
+		AdminGroup:     "ternal-admins",
+		ExpectedIssuer: server.URL,
+		JWTOnly:        true,
+		VerifyBearer:   client.VerifyBearerToken,
+		Revoked: func(context.Context, string) (bool, error) {
+			revocationCalled = true
+			return false, nil
+		},
+	})(RequireAuth(RequireCSRF(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		identity := GetAuth(r)
+		if !identity.BearerAuth || !identity.IsAdmin || identity.User.Subject != "alice" || strings.Join(identity.User.CustomClaims["team"], ",") != "platform" {
+			t.Errorf("unexpected identity: %#v", identity)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))))
+
+	// 1. Valid Bearer JWT succeeds on POST with NO CSRF token and NO session cookie.
+	req := httptest.NewRequest(http.MethodPost, "/hosts", nil)
+	req.Header.Set("Authorization", "Bearer "+validJWT)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("POST with valid Bearer JWT = %d %q, want 204", w.Code, w.Body.String())
+	}
+
+	// 2. Session cookie is ignored in JWTOnly mode (zero revocation lookups).
+	cookieReq := httptest.NewRequest(http.MethodPost, "/hosts", nil)
+	cookieReq.AddCookie(&http.Cookie{Name: SessionCookie, Value: validCookie})
+	cookieReq.Header.Set(CSRFHeader, "csrf")
+	wCookie := httptest.NewRecorder()
+	handler.ServeHTTP(wCookie, cookieReq)
+	if wCookie.Code != http.StatusUnauthorized {
+		t.Fatalf("cookie request in JWTOnly mode = %d, want 401", wCookie.Code)
+	}
+	if revocationCalled {
+		t.Fatal("session revocation callback was called in JWTOnly mode")
+	}
+
+	// 3. Invalid Bearer token fails closed even if a valid session cookie is also attached in session mode.
+	sessionHandler := AuthMiddlewareWithOptions(AuthMiddlewareOptions{
+		SessionKey: sessionKey, AdminGroup: "ternal-admins", ExpectedIssuer: server.URL,
+		VerifyBearer: client.VerifyBearerToken,
+	})(RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})))
+	badBearer := httptest.NewRequest(http.MethodGet, "/hosts", nil)
+	badBearer.Header.Set("Authorization", "Bearer invalid.jwt.token")
+	badBearer.AddCookie(&http.Cookie{Name: SessionCookie, Value: validCookie})
+	wBad := httptest.NewRecorder()
+	sessionHandler.ServeHTTP(wBad, badBearer)
+	if wBad.Code != http.StatusUnauthorized {
+		t.Fatalf("invalid Bearer token with ambient cookie = %d, want 401", wBad.Code)
 	}
 }

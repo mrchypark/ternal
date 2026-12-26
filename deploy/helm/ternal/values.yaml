@@ -116,6 +116,13 @@ gateway:
     port: null
     sectionName: ""
 
+# Authentication mode:
+# - "session": OIDC login + signed session cookies (default; also accepts Bearer JWTs).
+# - "jwt": stateless Bearer JWT verification via OIDC JWKS only (no session cookies,
+#   no CSRF, no client secret or redirect URL required).
+auth:
+  mode: session
+
 # OIDC configuration.
 # - When goauthy.enabled=false (external OIDC provider): set oidc.issuer,
 #   oidc.clientId, oidc.redirectUrl, oidc.adminGroup, oidc.groupsClaim,
