@@ -20,7 +20,7 @@ func TestEmbeddedClusterRender(t *testing.T) {
 	const data = `{
 		"ApplicationProtocol":"rhiza-managed-request-append-only/v1",
 		"EvidenceFormat":"rhiza-managed-request-append-only/v1",
-		"InitImage":"ghcr.io/mrchypark/rhiza-operator@sha256:4f4413f35b44b3ef6c4cff3fc3f1209ebfb2383c16372591abed7ffdca6ffecf",
+		"InitImage":"ghcr.io/mrchypark/rhiza-operator@sha256:b461e1e46e726f5f1d1d3ef043bebf3e32fd781f9c8cd00e4c68694d8f9202ab",
 		"ProfileSecretName":"ternal-profile","PeerPort":9090,
 		"Service":"ternal",
 		"WriterImage":"ghcr.io/mrchypark/ternal@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

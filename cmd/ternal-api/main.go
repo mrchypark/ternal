@@ -41,7 +41,8 @@ func runArgs(args []string) error {
 
 // newHTTPServer applies the single timeout policy for all listeners:
 // headers fast, bodies bounded (1 MiB endpoints), handlers given room for
-// upstream OIDC round trips. No endpoint streams, so WriteTimeout is safe.
+// upstream OIDC round trips. Streaming endpoints (GET /events SSE) clear their
+// per-response write deadline via http.ResponseController.
 func newHTTPServer(addr string, handler http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              addr,

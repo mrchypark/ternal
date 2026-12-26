@@ -442,3 +442,73 @@ func TestRuntimeTrustReconcilerFailsClosedOnUnknownPendingEpoch(t *testing.T) {
 		t.Fatal("Ready() unexpectedly opened for unknown pending write")
 	}
 }
+
+type durabilityFailingEngine struct {
+	sqlEngine
+	failExecute bool
+}
+
+func (e *durabilityFailingEngine) Execute(ctx context.Context, req rhiza.ExecuteRequest) (rhiza.ExecuteResponse, error) {
+	if e.failExecute {
+		return rhiza.ExecuteResponse{}, rhiza.ErrDurabilityUnavailable
+	}
+	return e.sqlEngine.Execute(ctx, req)
+}
+
+func TestRecoverPendingTrustRequiresDurabilityBarrier(t *testing.T) {
+	ctx := context.Background()
+	s, anchor, backend := unpublishedAnchoredStore(t)
+	base, rv, err := backend.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := base.Epoch + 1
+	pending := base
+	pending.PendingEpoch = &next
+	pending.PendingID = uuid.NewString()
+	pendingRV, err := backend.CAS(ctx, rv, pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Commit the pending write locally so RequestStatus == committed and
+	// trust_state holds (next, pending.PendingID).
+	if _, err := s.db.execRaw(ctx, rhiza.ExecuteRequest{
+		RequestID: pending.PendingID,
+		Statements: []rhiza.SQLStatement{{
+			SQL:  `UPDATE trust_state SET epoch=?, token=? WHERE id=1 AND epoch=? AND token=?`,
+			Args: []any{next, pending.PendingID, base.Epoch, base.Token},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate before-ack durability barrier still failing: recoverPendingTrust
+	// MUST NOT advance the external ConfigMap ahead of the archive.
+	wrapper := &durabilityFailingEngine{sqlEngine: s.db.db, failExecute: true}
+	s.db.db = wrapper
+	defer func() { s.db.db = wrapper.sqlEngine }()
+
+	if err := s.recoverPendingTrust(ctx, anchor, pending, pendingRV); err == nil {
+		t.Fatal("recoverPendingTrust finalized anchor while durability barrier was failing")
+	}
+	cur, _, err := backend.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur.PendingEpoch == nil || *cur.PendingEpoch != next {
+		t.Fatalf("anchor mutated despite failing durability barrier: %#v", cur)
+	}
+
+	// Once durability barrier succeeds, recoverPendingTrust finalizes cleanly.
+	wrapper.failExecute = false
+	if err := s.recoverPendingTrust(ctx, anchor, pending, pendingRV); err != nil {
+		t.Fatalf("recoverPendingTrust after barrier recovery failed: %v", err)
+	}
+	final, _, err := backend.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final.PendingEpoch != nil || final.Epoch != next || final.Token != pending.PendingID {
+		t.Fatalf("unexpected finalized anchor: %#v", final)
+	}
+}

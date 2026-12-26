@@ -1,5 +1,5 @@
 # Append to the managed trustguard List. Install the official, digest-pinned
-# v0.54.2 controller first in a fresh, dedicated namespace. Freeze that
+# v0.55.0 controller first in a fresh, dedicated namespace. Freeze that
 # Deployment; the Deployment and ReplicaSet controllers may still reconcile
 # their children. /status and normal controller writes are not /scale.
 def policy($name; $rules; $conditions; $checks):
@@ -23,8 +23,8 @@ def controller($pod):
   (if $pod then "o.kind == 'ReplicaSet' && o.name.matches('^rhiza-operator-[a-z0-9]+$') && object.metadata.generateName == o.name + '-'"
    else "o.kind == 'Deployment' && o.name == 'rhiza-operator' && object.metadata.name.matches('^rhiza-operator-[a-z0-9]+$')" end) as $owner |
   "ghcr.io/mrchypark/rhiza-operator" as $repo |
-  "@sha256:4f4413f35b44b3ef6c4cff3fc3f1209ebfb2383c16372591abed7ffdca6ffecf" as $digest |
-  ([$repo+$digest,$repo+":v0.54.2"+$digest]|tojson) as $images |
+  "@sha256:b461e1e46e726f5f1d1d3ef043bebf3e32fd781f9c8cd00e4c68694d8f9202ab" as $digest |
+  ([$repo+$digest,$repo+":v0.55.0"+$digest]|tojson) as $images |
   policy((if $pod then "operator-pod" else "operator-workload" end);
     [(if $pod then rule("";"v1";["pods","pods/ephemeralcontainers"];["CREATE","UPDATE"])
       else rule("apps";"v1";["deployments","replicasets","statefulsets","daemonsets"];["CREATE","UPDATE"]) end)];

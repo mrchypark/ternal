@@ -9,7 +9,7 @@ require (
 	github.com/go-kit/log v0.2.1
 	github.com/google/uuid v1.6.0
 	github.com/mrchypark/elysdui v0.23.1
-	github.com/mrchypark/rhiza v0.54.2
+	github.com/mrchypark/rhiza v0.55.0
 	github.com/thanos-io/objstore v0.0.0-20261217161244-1bfee7d095b3
 	golang.org/x/crypto v0.62.0
 	golang.org/x/oauth2 v0.38.0
@@ -78,7 +78,7 @@ require (
 	github.com/minio/crc64nvme v1.1.1 // indirect
 	github.com/minio/md5-simd v1.1.2 // indirect
 	github.com/minio/minio-go/v7 v7.4.1 // indirect
-	github.com/mrchypark/latticedb-go v0.18.0 // indirect
+	github.com/mrchypark/latticedb-go v0.19.0 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/mwitkow/go-conntrack v0.0.0-20190716064945-2f068394615f // indirect
 	github.com/ncruces/go-sqlite3 v0.39.0 // indirect
