@@ -332,6 +332,18 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 			"# HELP ternal_rhiza_ephemeral_drops Total Rhiza ephemeral pub/sub messages dropped due to full subscriber buffers.\n# TYPE ternal_rhiza_ephemeral_drops counter\nternal_rhiza_ephemeral_drops %d\n",
 		drops,
 	)
+	if stats, ok := s.store.ObjectStoreStats(); ok {
+		_, _ = fmt.Fprintf(w,
+			"# HELP ternal_rhiza_object_store_uploads_total Total Rhiza object-store upload attempts.\n# TYPE ternal_rhiza_object_store_uploads_total counter\nternal_rhiza_object_store_uploads_total %d\n"+
+				"# HELP ternal_rhiza_object_store_failures_total Total Rhiza object-store operation failures.\n# TYPE ternal_rhiza_object_store_failures_total counter\nternal_rhiza_object_store_failures_total %d\n"+
+				"# HELP ternal_rhiza_object_store_condition_conflicts_total Total Rhiza object-store conditional-write conflicts.\n# TYPE ternal_rhiza_object_store_condition_conflicts_total counter\nternal_rhiza_object_store_condition_conflicts_total %d\n"+
+				"# HELP ternal_rhiza_object_store_dedup_hits_total Total Rhiza object-store deduplicated upload hits.\n# TYPE ternal_rhiza_object_store_dedup_hits_total counter\nternal_rhiza_object_store_dedup_hits_total %d\n"+
+				"# HELP ternal_rhiza_object_store_sdk_retries_total Total Rhiza object-store SDK retries.\n# TYPE ternal_rhiza_object_store_sdk_retries_total counter\nternal_rhiza_object_store_sdk_retries_total %d\n"+
+				"# HELP ternal_rhiza_object_store_bytes_uploaded_total Total bytes uploaded to Rhiza object storage.\n# TYPE ternal_rhiza_object_store_bytes_uploaded_total counter\nternal_rhiza_object_store_bytes_uploaded_total %d\n"+
+				"# HELP ternal_rhiza_object_store_bytes_downloaded_total Total bytes downloaded from Rhiza object storage.\n# TYPE ternal_rhiza_object_store_bytes_downloaded_total counter\nternal_rhiza_object_store_bytes_downloaded_total %d\n",
+			stats.Uploads, stats.Failures, stats.ConditionConflicts, stats.DedupHits, stats.SDKRetries, stats.BytesUploaded, stats.BytesDownloaded,
+		)
+	}
 }
 
 func (s *Server) isAdmin(r *http.Request) (bool, error) {
@@ -1034,6 +1046,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			presenceCh = ch
 		}
 	}
+
+	// Clear the server-wide WriteTimeout for this long-lived SSE stream so
+	// connections are not terminated at 60s.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")

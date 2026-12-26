@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -207,5 +208,69 @@ func TestAgentAuthorizedKeysWaitWakesOnGrant(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for WatchTables wakeup on /agents/authorized-keys?wait=1")
+	}
+}
+
+func TestEventsSSESurvivesServerWriteTimeout(t *testing.T) {
+	t.Setenv("TERNAL_DEV_HEADERS", "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	s, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{
+		Handler:      NewServer(s).Router(),
+		WriteTimeout: 150 * time.Millisecond,
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+ln.Addr().String()+"/events?view=hosts", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Ternal-User", "admin@example.com")
+	req.Header.Set("X-Ternal-Groups", "ternal-admins")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /events failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	reader := bufio.NewReader(resp.Body)
+	readEvent := func() (string, error) {
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return "", err
+			}
+			if strings.HasPrefix(line, "event: ") {
+				return strings.TrimSpace(strings.TrimPrefix(line, "event: ")), nil
+			}
+		}
+	}
+
+	ev, err := readEvent()
+	if err != nil || ev != "ready" {
+		t.Fatalf("initial SSE event = (%q, %v), want ready", ev, err)
+	}
+
+	// Wait longer than WriteTimeout (150ms) and verify SSE still delivers updates.
+	time.Sleep(250 * time.Millisecond)
+	if _, err := s.CreateHost(ctx, store.NewHost{Name: "sse-timeout-host", EndpointID: strings.Repeat("d", 64), SSHUser: "ops"}, "system"); err != nil {
+		t.Fatal(err)
+	}
+	ev, err = readEvent()
+	if err != nil || ev != "update" {
+		t.Fatalf("post-WriteTimeout SSE event = (%q, %v), want update", ev, err)
 	}
 }

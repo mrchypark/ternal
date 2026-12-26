@@ -1,7 +1,7 @@
 # Dedicated, initially empty namespace. Preserve every ordinary trustguard
 # validation; substitute only the Local initializer rule for the managed SA.
 def check($ok; $why): if $ok then . else error($why) end;
-def pin: "ghcr.io/mrchypark/rhiza-operator@sha256:4f4413f35b44b3ef6c4cff3fc3f1209ebfb2383c16372591abed7ffdca6ffecf";
+def pin: "ghcr.io/mrchypark/rhiza-operator@sha256:b461e1e46e726f5f1d1d3ef043bebf3e32fd781f9c8cd00e4c68694d8f9202ab";
 def target: "^rhiza-dr-[0-9a-f]{40}$";
 def sa: "rhiza-managed-host";
 def vap: "ValidatingAdmissionPolicy";

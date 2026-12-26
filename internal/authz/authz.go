@@ -229,7 +229,11 @@ func (e *ExternalAuthorizer) FilterVisibleHosts(ctx context.Context, identity *a
 	if identity == nil || len(hosts) == 0 {
 		return nil, nil
 	}
-	if admin, err := e.IsAdmin(ctx, identity); err == nil && admin {
+	admin, err := e.IsAdmin(ctx, identity)
+	if err != nil {
+		return nil, err
+	}
+	if admin {
 		return hosts, nil
 	}
 	var visible []core.Host
@@ -247,8 +251,7 @@ func (e *ExternalAuthorizer) FilterVisibleHosts(ctx context.Context, identity *a
 }
 
 func (e *ExternalAuthorizer) decide(ctx context.Context, input DecisionRequest) (bool, error) {
-	// Wrap in both top-level fields and OPA-compatible "input" envelope?
-	// Send clean DecisionRequest JSON; OPA policies can use input.action directly.
+	// Wrap DecisionRequest in OPA-compatible {"input": ...} JSON envelope.
 	body, err := json.Marshal(map[string]any{"input": input})
 	if err != nil {
 		return false, err

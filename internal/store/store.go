@@ -937,6 +937,26 @@ func (s *Store) recoverPendingTrust(ctx context.Context, anchor *trustAnchor, pe
 		return fmt.Errorf("read pending trust request: %w", err)
 	}
 	if status.State == string(rhiza.MutationCommitted) && pending.PendingEpoch != nil && s.db.verifyDBTrust(ctx, *pending.PendingEpoch, pending.PendingID) == nil {
+		// Confirm the configured durability barrier (including before-ack
+		// object-store archival) covers the committed pending write before
+		// advancing the external trust anchor. Because Rhiza's QLog is strictly
+		// ordered, a no-op conditional UPDATE that passes Execute proves the
+		// entire prefix up to (pendingEpoch, pendingID) is durably archived.
+		one := int64(1)
+		barrierReq := rhiza.ExecuteRequest{
+			RequestID: uuid.NewString(),
+			Statements: []rhiza.SQLStatement{{
+				SQL:                  `UPDATE trust_state SET epoch = epoch WHERE id = 1 AND epoch = ? AND token = ?`,
+				Args:                 []any{*pending.PendingEpoch, pending.PendingID},
+				ExpectedRowsAffected: &one,
+			}},
+		}
+		if err := rhiza.ValidateExecuteRequest(barrierReq); err != nil {
+			return fmt.Errorf("validate pending trust durability barrier: %w", err)
+		}
+		if _, err := s.db.execRaw(ctx, barrierReq); err != nil {
+			return fmt.Errorf("confirm pending trust durability (epoch=%d pending_epoch=%d): %w", pending.Epoch, *pending.PendingEpoch, err)
+		}
 		final := pending
 		final.Epoch = *pending.PendingEpoch
 		final.Token = pending.PendingID
@@ -2532,7 +2552,6 @@ func (s *Store) DeleteDevice(ctx context.Context, id, actor string) error {
 }
 
 type rhizaEventEngine interface {
-	WatchTip() (<-chan uint64, func(), error)
 	WatchTables(tables ...string) (<-chan uint64, func(), error)
 	EphemeralPublish(ctx context.Context, topic string, payload []byte) error
 	EphemeralSubscribe(topic string) (<-chan []byte, func(), error)
@@ -2547,16 +2566,23 @@ func (s *Store) eventEngine() (rhizaEventEngine, bool) {
 	return eng, ok
 }
 
-// WatchTip subscribes to zero-consensus local apply wakeups from Rhiza v0.54.2.
-func (s *Store) WatchTip() (<-chan uint64, func(), error) {
-	eng, ok := s.eventEngine()
-	if !ok {
-		return nil, nil, rhiza.ErrNotReady
-	}
-	return eng.WatchTip()
+type rhizaObjectStoreStatsEngine interface {
+	ObjectStoreStats() (rhiza.ObjectStoreStats, bool)
 }
 
-// WatchTables subscribes to zero-consensus table-scoped commit wakeups from Rhiza v0.54.2.
+// ObjectStoreStats reports cumulative Rhiza object-store metrics when available.
+func (s *Store) ObjectStoreStats() (rhiza.ObjectStoreStats, bool) {
+	if s == nil || s.db == nil || s.db.db == nil {
+		return rhiza.ObjectStoreStats{}, false
+	}
+	eng, ok := s.db.db.(rhizaObjectStoreStatsEngine)
+	if !ok {
+		return rhiza.ObjectStoreStats{}, false
+	}
+	return eng.ObjectStoreStats()
+}
+
+// WatchTables subscribes to zero-consensus table-scoped commit wakeups from Rhiza v0.55.0.
 func (s *Store) WatchTables(tables ...string) (<-chan uint64, func(), error) {
 	eng, ok := s.eventEngine()
 	if !ok {

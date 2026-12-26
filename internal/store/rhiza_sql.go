@@ -372,14 +372,14 @@ func (d *rhizaSQL) execute(ctx context.Context, request rhiza.ExecuteRequest, or
 }
 
 // executeWithTransientRetry retries the exact same fenced ExecuteRequest (same
-// RequestID and statements) when a transient before-ack archive or transport
-// error leaves the outcome unresolved. Rhiza's replay protection ensures the
-// mutation is never applied twice while re-verifying the durability barrier.
+// RequestID and statements) only on transient durability/quorum/availability
+// errors. Permanent validation, conflict, or context errors return immediately
+// without holding the trust write lock across backoff sleeps.
 func (d *rhizaSQL) executeWithTransientRetry(ctx context.Context, request rhiza.ExecuteRequest) (rhiza.ExecuteResponse, error) {
 	backoffs := []time.Duration{250 * time.Millisecond, 750 * time.Millisecond}
 	response, err := d.db.Execute(ctx, request)
 	for _, delay := range backoffs {
-		if err == nil || response.Status == rhiza.MutationCommitted || response.Status == rhiza.MutationRejected {
+		if err == nil || response.Status == rhiza.MutationCommitted || response.Status == rhiza.MutationRejected || !isTransientExecuteError(err) {
 			return response, err
 		}
 		select {
@@ -390,6 +390,20 @@ func (d *rhizaSQL) executeWithTransientRetry(ctx context.Context, request rhiza.
 		response, err = d.db.Execute(ctx, request)
 	}
 	return response, err
+}
+
+func isTransientExecuteError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, rhiza.ErrInvalidRequest) || errors.Is(err, rhiza.ErrRequestConflict) {
+		return false
+	}
+	return errors.Is(err, rhiza.ErrDurabilityUnavailable) ||
+		errors.Is(err, rhiza.ErrCommitUnknown) ||
+		errors.Is(err, rhiza.ErrNotReady) ||
+		errors.Is(err, rhiza.ErrQuorumUnavailable) ||
+		errors.Is(err, rhiza.ErrOverloaded)
 }
 
 func (d *rhizaSQL) verifyDBTrust(ctx context.Context, epoch int64, token string) error {
