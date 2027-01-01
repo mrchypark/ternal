@@ -9,7 +9,7 @@ require (
 	github.com/go-kit/log v0.2.1
 	github.com/google/uuid v1.6.0
 	github.com/mrchypark/elysdui v0.23.1
-	github.com/mrchypark/rhiza v0.55.1
+	github.com/mrchypark/rhiza v0.57.0
 	github.com/thanos-io/objstore v0.0.0-20261217161244-1bfee7d095b3
 	golang.org/x/crypto v0.62.0
 	golang.org/x/oauth2 v0.38.0

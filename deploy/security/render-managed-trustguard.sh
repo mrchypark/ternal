@@ -25,6 +25,7 @@ namespace=$(jq -er '.items[0].metadata.name | strings' <<EOF
 $managed
 EOF
 )
-exec jq -e --arg ns "$namespace" --arg operator "$4" -f "$dir/managed-controller.jq" <<EOF
+cluster=$(printf '%s' "$contract" | jq -er '.cr.metadata.name | strings')
+exec jq -e --arg ns "$namespace" --arg operator "$4" --arg installer "$5" --arg cluster "$cluster" -f "$dir/managed-controller.jq" <<EOF
 $managed
 EOF

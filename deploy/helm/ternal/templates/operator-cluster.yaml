@@ -18,9 +18,9 @@ exercise the published SDK. The operator checks the actual Secret on reconcile. 
 {{- if not (and (kindIs "map" $runtime) (hasKey $runtime "Storage") (kindIs "map" $runtime.Storage)) -}}
 {{- fail "runtime.json must be a JSON object with a Storage object" -}}
 {{- end -}}
-{{- $expectedInit := "ghcr.io/mrchypark/rhiza-operator@sha256:811b7baefc09d3bcb925eddc803a0ae8cf1c1163d32be565563b559a35053961" -}}
+{{- $expectedInit := "ghcr.io/mrchypark/rhiza-operator@sha256:0925789631914b6eb31e2230c8fc27026bf34d0bdf28edaa0385de3811c687db" -}}
 {{- if or (hasKey $runtime "EmbeddedRuntime") (hasKey $runtime "GuardOnly") (hasKey $runtime "SQLSecret") (ne $runtime.ApplicationProtocol "rhiza-managed-request-append-only/v1") (ne $runtime.EvidenceFormat "rhiza-managed-request-append-only/v1") (ne $runtime.ProfileSecretName $profile) (ne (int $runtime.PeerPort) $port) (ne $runtime.InitImage $expectedInit) (ne $runtime.Storage.objstore_durability "before-ack") -}}
-{{- fail "managed profile requires flattened v0.55.1 schema, pinned official init image, matching protocol/profile/peerPort, and before-ack durability without legacy fields" -}}
+{{- fail "managed profile requires flattened v0.57.0 schema, pinned official init image, matching protocol/profile/peerPort, and before-ack durability without legacy fields" -}}
 {{- end -}}
 {{- if .Values.operator.guardOnly -}}
 {{- $policy := default (dict) $runtime.Policy -}}

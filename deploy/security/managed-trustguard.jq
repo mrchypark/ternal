@@ -1,7 +1,7 @@
 # Dedicated, initially empty namespace. Preserve every ordinary trustguard
 # validation; substitute only the Local initializer rule for the managed SA.
 def check($ok; $why): if $ok then . else error($why) end;
-def pin: "ghcr.io/mrchypark/rhiza-operator@sha256:811b7baefc09d3bcb925eddc803a0ae8cf1c1163d32be565563b559a35053961";
+def pin: "ghcr.io/mrchypark/rhiza-operator@sha256:0925789631914b6eb31e2230c8fc27026bf34d0bdf28edaa0385de3811c687db";
 def target: "^rhiza-dr-[0-9a-f]{40}$";
 def sa: "rhiza-managed-host";
 def vap: "ValidatingAdmissionPolicy";
@@ -98,5 +98,5 @@ check(($base|length)==1;"one base required")
     scope("ternal-managed-profile-"+$ns;$ns;"";"v1";"secrets";["CREATE","UPDATE","DELETE"];
        "request.name != \($sdk.profile|tojson)"),
     scope("ternal-managed-cluster-"+$ns;$ns;"rhiza.mrchypark.dev";"v1alpha2";"rhizaclusters";["CREATE","UPDATE","DELETE"];
-       "request.operation == 'CREATE' && object.spec.logicalID == \($c.spec.logicalID|tojson) && object.spec.runtimeProfileRef.name == \($sdk.profile|tojson) && object.spec.runtimeProfileRef.key == 'runtime.json' && object.spec.replicas == 3 && object.spec.applicationProtocol == 'rhiza-managed-request-append-only/v1' && object.spec.genesisIntent == 'Create' && !has(object.spec.persistentVolume) && ((request.name == \($c.metadata.name|tojson) && request.userInfo.username == \($installer|tojson) && object.spec.automaticRecovery == \($c.spec.automaticRecovery|tojson)) || (request.name.matches('\(target)') && request.userInfo.username == \($op|tojson) && object.spec.automaticRecovery == 'OFF'))")
+       "request.operation == 'CREATE' && object.spec.logicalID == \($c.spec.logicalID|tojson) && object.spec.runtimeProfileRef.name == \($sdk.profile|tojson) && object.spec.runtimeProfileRef.key == 'runtime.json' && object.spec.applicationProtocol == 'rhiza-managed-request-append-only/v1' && object.spec.genesisIntent == 'Create' && !has(object.spec.persistentVolume) && ((object.spec.replicas == 3 && request.name == \($c.metadata.name|tojson) && request.userInfo.username == \($installer|tojson) && object.spec.automaticRecovery == \($c.spec.automaticRecovery|tojson)) || (object.spec.replicas in [3, 5] && request.name.matches('\(target)') && request.userInfo.username == \($op|tojson) && object.spec.automaticRecovery == 'OFF'))")
 ]

@@ -5,7 +5,7 @@ set -eu
 d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 fixture='{"kind":"List","items":[{"kind":"Namespace","metadata":{"name":"fixture"}},{"kind":"ValidatingAdmissionPolicy","metadata":{"name":"ternal-managed-cluster-fixture"}}]}'
 overlay() {
-  jq -e --arg operator "$1" --arg ns "$2" -f "$d/managed-controller.jq"
+  jq -e --arg operator "$1" --arg ns "$2" --arg installer fixture-admin --arg cluster ternal -f "$d/managed-controller.jq"
 }
 out=$(printf '%s\n' "$fixture" | overlay rhiza-operator fixture)
 printf '%s\n' "$out" | jq -e --argjson inputList "$fixture" '
@@ -20,8 +20,9 @@ printf '%s\n' "$out" | jq -e --argjson inputList "$fixture" '
     (["deployments","replicasets","statefulsets","daemonsets","pods","pods/ephemeralcontainers","deployments/scale","replicasets/scale","rhizaclusters/scale"]|sort)) and
   (["system:serviceaccount:kube-system:deployment-controller",
     "system:serviceaccount:kube-system:replicaset-controller","o.kind == \u0027Deployment\u0027",
-    "o.kind == \u0027ReplicaSet\u0027","rhiza-operator@sha256:811b7baefc09d3bcb925eddc803a0ae8cf1c1163d32be565563b559a35053961",
-    "!has(c.command)", "!has(c.envFrom)", "request.name.matches", "request.resource.group"] |
+    "o.kind == \u0027ReplicaSet\u0027","rhiza-operator@sha256:0925789631914b6eb31e2230c8fc27026bf34d0bdf28edaa0385de3811c687db",
+    "!has(c.command)", "!has(c.envFrom)", "request.name == \"ternal\"", "request.resource.group",
+    "request.userInfo.username == \"fixture-admin\"", "object.spec.replicas in [3, 5]"] |
     all(.[]; . as $needle | $all | contains($needle)))
 ' >/dev/null
 reject() {
