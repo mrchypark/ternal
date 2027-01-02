@@ -236,6 +236,13 @@ before deleting the protected resources. Remove all private input files.
 Apply the [additional GuardOnly RBAC](https://github.com/mrchypark/rhiza/blob/operator/v0.1.10/deploy/operator/guarded-recovery-rbac.yaml)
 only after review. Bind the actual dedicated namespace and Service, omit
 reference SQL credential access and review controller TokenRequest privileges.
+For the v0.1.10 BeforeAck test the controller needed namespace-wide
+`rhizaclusters/create`, `configmaps/create`, `replicasets/list`, update
+on the exact stable Service and `serviceaccounts/token` create only for
+`rhiza-managed-host`. The host needed namespace ConfigMap reads, get on
+that Service and permission to create SelfSubjectReview and
+SelfSubjectAccessReview. Verify the combined grants; these are not all
+provided by installing the operator chart alone.
 Keep the official controller label `app.kubernetes.io/name=rhiza-operator`.
 Enforce ingress policy and protect labels from spoofing. The authenticated
 probe shares port 3000 with readiness; protect in-cluster traffic since
@@ -282,6 +289,39 @@ Use `kubectl create` for the reviewed Service, never Helm reconciliation or
 `apply` over a live selector. Verify the operator's
 `rhiza.mrchypark.dev/embedded-guard-armed` annotation for automatic A/B
 modes before testing quorum loss. Do not manufacture that annotation.
+The bootstrap admission rule only permits the initial CR. For **A
+(BeforeAck)**, after all three original voters are healthy, bind the policy
+once to the original source and the live armed Service. Use the reviewed
+managed List from bootstrap and the platform policy owner. Do this before
+any scale or fault. Do not combine this rule with handoff. This opt-in
+does not cover async mode B.
+
+```sh
+set -eu
+umask 077
+kubectl -n "$ns" get rhizacluster ternal -o json >source.json
+kubectl -n "$ns" get service ternal -o json >service.json
+jq -e --slurpfile source source.json --slurpfile service service.json \
+  -f deploy/security/managed-recovery-opt-in.jq managed.json >dr-patch.json
+policy=ternal-managed-cluster-$ns
+kubectl patch validatingadmissionpolicy "$policy" --type=json -p "$(jq -c .policy dr-patch.json)"
+kubectl patch validatingadmissionpolicybinding "$policy-binding" --type=json -p "$(jq -c .binding dr-patch.json)"
+kubectl get validatingadmissionpolicy "$policy" -o json |
+  jq -e '.status.observedGeneration==.metadata.generation and (.status.typeChecking.expressionWarnings|length)==0'
+```
+
+If either patch or the status check fails, stop and inspect live policy
+and binding before proceeding. Until bound, a missing Service parameter
+denies creation. The policy pins both UIDs and the armed marker, verifies
+the Service's recovery-source and target's parent UID against the original
+UID during quorum loss, and denies chaining after cutover. The target's
+recovery-source is a separate operator request ID: admission checks its
+format and its 40-character prefix against the target name, not its
+derivation. The operator remains responsible
+for authenticated probes, grace, archive fencing and certified evidence;
+admission alone does not prove them. Never roll back the Service selector
+or restore the bootstrap policy to retry a sealed source.
+
 Confirm the same Service UID switches to a new cluster UID only after the
 old HEAD is sealed, authenticated target probes pass, and the certified cut
 is applied. Check acknowledged application records, failed old-writer
