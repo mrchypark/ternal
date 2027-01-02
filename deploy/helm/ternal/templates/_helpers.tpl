@@ -244,6 +244,12 @@
 {{- if and $operatorEnabled (not $haMode) -}}
 {{- fail "operator.enabled requires data.mode=ha" -}}
 {{- end -}}
+{{- if hasKey $operator "podDisruptionBudget" -}}
+{{- $budget := $operator.podDisruptionBudget -}}
+{{- if not (and $operatorEnabled (kindIs "map" $budget) (eq (len $budget) 1) (kindIs "bool" $budget.enabled)) -}}
+{{- fail "operator.podDisruptionBudget requires operator.enabled=true and exactly one boolean field: enabled" -}}
+{{- end -}}
+{{- end -}}
 {{- if or (not (kindIs "bool" $operator.guardOnly)) (not (has $operator.automaticRecovery (list "OFF" "A" "B"))) -}}
 {{- fail "operator.guardOnly must be boolean and operator.automaticRecovery must be OFF, A or B" -}}
 {{- end -}}

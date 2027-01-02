@@ -1,7 +1,7 @@
 # Dedicated, initially empty namespace. Preserve every ordinary trustguard
 # validation; substitute only the Local initializer rule for the managed SA.
 def check($ok; $why): if $ok then . else error($why) end;
-def pin: "ghcr.io/mrchypark/rhiza-operator@sha256:15874a016edd02688ff944788b2be1c42adc9a8e1676cb7d340e3eee07774edc";
+def pin: "ghcr.io/mrchypark/rhiza-operator@sha256:6337f37d00fa8b36769416214e2bc44890c302173d4f7432276551ba4b130d9c";
 def target: "^rhiza-dr-[0-9a-f]{40}$";
 def sa: "rhiza-managed-host";
 def vap: "ValidatingAdmissionPolicy";
@@ -105,5 +105,11 @@ check(($base|length)==1;"one base required")
     scope("ternal-managed-cluster-"+$ns;$ns;"rhiza.mrchypark.dev";"v1alpha2";"rhizaclusters";["CREATE","UPDATE","DELETE"];
        # Bootstrap allows only the source. Bind live Service evidence and
        # the initial UID before permitting any GuardOnly recovery target.
-       "request.operation == 'CREATE' && object.spec.logicalID == \($c.spec.logicalID|tojson) && object.spec.runtimeProfileRef.name == \($sdk.profile|tojson) && object.spec.runtimeProfileRef.key == 'runtime.json' && object.spec.applicationProtocol == 'rhiza-managed-request-append-only/v1' && object.spec.genesisIntent == 'Create' && !has(object.spec.persistentVolume) && object.spec.replicas == 3 && request.name == \($c.metadata.name|tojson) && request.userInfo.username == \($installer|tojson) && object.spec.automaticRecovery == \($c.spec.automaticRecovery|tojson)")
+       "request.operation == 'CREATE' && object.spec.logicalID == \($c.spec.logicalID|tojson) && object.spec.runtimeProfileRef.name == \($sdk.profile|tojson) && object.spec.runtimeProfileRef.key == 'runtime.json' && object.spec.applicationProtocol == 'rhiza-managed-request-append-only/v1' && object.spec.genesisIntent == 'Create' && !has(object.spec.persistentVolume) && " +
+       (if $c.spec.podDisruptionBudget.enabled==false then
+          "has(object.spec.podDisruptionBudget) && object.spec.podDisruptionBudget.enabled == false"
+        else
+          "(!has(object.spec.podDisruptionBudget) || object.spec.podDisruptionBudget.enabled == true)"
+        end) +
+       " && object.spec.replicas == 3 && request.name == \($c.metadata.name|tojson) && request.userInfo.username == \($installer|tojson) && object.spec.automaticRecovery == \($c.spec.automaticRecovery|tojson)")
 ]

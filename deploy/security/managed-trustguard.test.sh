@@ -18,7 +18,7 @@ helm template ternal "$root/deploy/helm/ternal" --namespace fixture --show-only 
   --set operator.enabled=true,operator.guardOnly=true,operator.automaticRecovery=A,operator.runtimeProfileSecret=ternal-profile >"$tmp/helm"
 yq -o=json . "$tmp/helm" >"$tmp/cr"
 jq -n --arg image "$img" '{kind:"Secret",immutable:true,metadata:{name:"ternal-profile",namespace:"fixture"},data:{"runtime.json":({
-  InitImage:"ghcr.io/mrchypark/rhiza-operator@sha256:15874a016edd02688ff944788b2be1c42adc9a8e1676cb7d340e3eee07774edc",
+  InitImage:"ghcr.io/mrchypark/rhiza-operator@sha256:6337f37d00fa8b36769416214e2bc44890c302173d4f7432276551ba4b130d9c",
   ApplicationProtocol:"rhiza-managed-request-append-only/v1",EvidenceFormat:"rhiza-managed-request-append-only/v1",
   PeerPort:9090,ProfileSecretName:"ternal-profile",Service:"ternal",WriterImage:$image,
   Policy:{failureGraceSeconds:60,cooldownSeconds:600,maxRecoveriesPerDay:1},
@@ -39,6 +39,20 @@ jq '{kind:"Service",apiVersion:"v1",metadata:{namespace:.metadata.namespace,name
 recovery() {
     jq -e --slurpfile source "$tmp/source" --slurpfile service "$1" -f "$d/managed-recovery-opt-in.jq" "$tmp/out"
 }
+for enabled in true false; do
+    jq --argjson enabled "$enabled" '.spec.podDisruptionBudget={enabled:$enabled}' "$tmp/cr" > "$tmp/budget-cr"
+    jq --argjson enabled "$enabled" '.spec.podDisruptionBudget={enabled:$enabled}' "$tmp/source" > "$tmp/budget-source"
+    sh "$d/render-managed-trustguard.sh" "$tmp/base" "$tmp/budget-cr" "$tmp/profile" rhiza-operator kubernetes-admin > "$tmp/budget-policy"
+    jq -e --slurpfile source "$tmp/budget-source" --slurpfile service "$tmp/service" \
+      -f "$d/managed-recovery-opt-in.jq" "$tmp/budget-policy" > "$tmp/budget-recovery"
+    jq -e --arg expected "object.spec.podDisruptionBudget.enabled == $enabled" \
+      '.policy[-1].value | contains($expected)' "$tmp/budget-recovery" >/dev/null
+done
+if jq -e --slurpfile source "$tmp/budget-source" --slurpfile service "$tmp/service" \
+    -f "$d/managed-recovery-opt-in.jq" "$tmp/out" >/dev/null 2>&1; then
+    echo "accepted PDB opt-out against default-on policy" >&2
+    exit 1
+fi
 recovery "$tmp/service" | jq -e '.binding[-1].value=={name:"ternal",namespace:"fixture",parameterNotFoundAction:"Deny"} and
     (.policy[-1].value|contains("system:serviceaccount:fixture:rhiza-operator") and
      contains("11111111-1111-1111-1111-111111111111") and contains("22222222-2222-2222-2222-222222222222") and

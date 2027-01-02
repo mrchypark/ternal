@@ -64,7 +64,7 @@ The [base trustguard](../deploy/security/render_trustguard.py) still requires
 zero init containers on non-Local API workloads. **Do not apply that base
 alone to a managed host.** For a fresh, dedicated namespace, the opt-in
 [managed overlay](../deploy/security/render-managed-trustguard.sh) accepts
-the v0.1.10 Operator's ordered `rhiza-prepare-identity` and
+the v0.1.13 Operator's ordered `rhiza-prepare-identity` and
 `rhiza-await-bootstrap-plan` pair on `rhiza-managed-host`. It pins their
 image, invocation, identity inputs and mounts, including the replacement
 writer's extra pin verification argument. It also validates the application
@@ -104,7 +104,7 @@ the application. Kubernetes RBAC cannot distinguish the containers using
 that credential. Pinning initializer names or allowing any Pod with a
 `RhizaCluster` owner reference is insufficient.
 
-The official [operator role](https://github.com/mrchypark/rhiza/blob/operator/v0.1.10/deploy/helm/rhiza-operator/templates/rbac.yaml)
+The official [operator role](https://github.com/mrchypark/rhiza/blob/operator/v0.1.13/deploy/helm/rhiza-operator/templates/rbac.yaml)
 can both mutate Deployments and create/delete Secrets. Use a dedicated
 operator account and namespace. Restrict access to that account, including
 impersonation, token issuance, exec and arbitrary workload creation; protect
@@ -165,7 +165,7 @@ Use these non-secret fields plus the matching private storage parameters:
 
 ```json
 {
-  "InitImage": "ghcr.io/mrchypark/rhiza-operator@sha256:15874a016edd02688ff944788b2be1c42adc9a8e1676cb7d340e3eee07774edc",
+  "InitImage": "ghcr.io/mrchypark/rhiza-operator@sha256:6337f37d00fa8b36769416214e2bc44890c302173d4f7432276551ba4b130d9c",
   "ProfileSecretName": "ternal-profile", "PeerPort": 9090,
   "ApplicationProtocol": "rhiza-managed-request-append-only/v1",
   "EvidenceFormat": "rhiza-managed-request-append-only/v1",
@@ -233,7 +233,7 @@ replace this protected state. For disposable lab cleanup, first isolate the
 namespace and stop its writers; remove only the test-specific protections
 before deleting the protected resources. Remove all private input files.
 
-Apply the [additional GuardOnly RBAC](https://github.com/mrchypark/rhiza/blob/operator/v0.1.10/deploy/operator/guarded-recovery-rbac.yaml)
+Apply the [additional GuardOnly RBAC](https://github.com/mrchypark/rhiza/blob/operator/v0.1.13/deploy/operator/guarded-recovery-rbac.yaml)
 only after review. Bind the actual dedicated namespace and Service, omit
 reference SQL credential access and review controller TokenRequest privileges.
 For the v0.1.10 BeforeAck test the controller needed namespace-wide
@@ -254,7 +254,10 @@ label only that same-namespace proxy `ternal.dev/guard-proxy=ternal`. A
 NetworkPolicy alone does not filter HTTP paths. Public Gateway and bundled
 relay routing are rejected for this profile.
 
-Pinning Operator v0.1.10 does not enable LiveBlueGreen. This chart does
+Pinning [Operator v0.1.13](https://github.com/mrchypark/rhiza/releases/tag/operator/v0.1.13)
+does not enable LiveBlueGreen. Its successor and retirement fixes do not
+authorize a new target profile in Ternal. The published Operator image
+provides the bootstrap helper, not the standalone handoff gateway. This chart does
 not provision `serve-handoff-gateway`, a second writer generation for
 planned handoff, or a traffic-switch policy. `trustedGuardProxy` only
 opens an ingress path; do not grant that label to a generic REST/SSE
@@ -263,8 +266,14 @@ also requires an application-level check of write ownership, the external
 trust anchor and SSE reconnect behavior across the switch. Guarded quorum
 recovery alone does not establish those guarantees.
 
-In particular, do **not** route all Ternal GETs through the v0.1.10
-gateway's read retry path. `GET /agents/authorized-keys` calls
+Without a handoff ConfigMap (HTTP 404), the Operator selects
+[pod-native handoff](https://github.com/mrchypark/rhiza/releases/tag/operator/v0.1.11).
+That requires Core v0.57.1 handoff support, not Ternal's pinned v0.57.0.
+Keep `/recovery/drain`, `/recovery/drain-abort`, `/recovery/handoff` and
+their normalized aliases off public routes alongside `/recovery/probe`.
+
+Do **not** route all Ternal GETs through either handoff implementation's
+read retry path. `GET /agents/authorized-keys` calls
 `PublishAuthorizedKeysSnapshot`, and `GET /auth/callback` exchanges a
 single-use authorization code. These need write admission/draining and
 no transparent retry, not just removal from `--read-post-paths`. Require
@@ -371,21 +380,31 @@ Service and admission evidence and reconcile with the operator first.
 
 ## Managed HA installation after guard qualification
 
-For a new, isolated namespace, install the [official v0.1.10 Operator
-chart](https://github.com/mrchypark/rhiza/tree/operator/v0.1.10/deploy/helm/rhiza-operator)
+For a new, isolated namespace, install the [official v0.1.13 Operator
+chart](https://github.com/mrchypark/rhiza/tree/operator/v0.1.13/deploy/helm/rhiza-operator)
 once, including the v1alpha2 CRDs, namespaced RBAC and controller. Do not
 install the historical Ternal controller, or manage the same resources through
-both Helm and Kustomize. Use the matching v0.1.10 Operator and init images
+both Helm and Kustomize. Use the matching v0.1.13 Operator and init images
 pinned to the index digest shown above. The official chart renders
 `repository:tag` and has no `image.digest` input; set the quoted `image.tag`
 value to
-`"v0.1.10@sha256:15874a016edd02688ff944788b2be1c42adc9a8e1676cb7d340e3eee07774edc"`
+`"v0.1.13@sha256:6337f37d00fa8b36769416214e2bc44890c302173d4f7432276551ba4b130d9c"`
 so the rendered image matches this admission overlay. Use
-`oci://ghcr.io/mrchypark/charts/rhiza-operator` version `0.1.10` (OCI manifest
-`sha256:4925f3577082b94d7185f65d51e2dcf9624440f5e2d5387816224da33f81b8c1`).
-Review the Operator v0.1.10
+`oci://ghcr.io/mrchypark/charts/rhiza-operator` version `0.1.13` (OCI manifest
+`sha256:78bc3eadac3617121e96dfea3ec0eea833226ac80f23f2bfae673cb4a695b616`).
+Review the Operator v0.1.13
 CRDs separately:
 Helm does not upgrade existing CRDs. Do not mutate shared schemas for tests.
+
+Use the matching chart CRD and Role (including `delete` on
+`policy/poddisruptionbudgets`). Keep the default writer PDB enabled:
+on a fresh NoPVC install it is owned by the generation's Deployment and
+allows one unavailable Pod. Only an explicitly approved
+`operator.podDisruptionBudget.enabled=false` opts out. The admission
+renderer validates this Operator-only field separately and omits it only
+from the Core v0.57.0 SDK decoder input. The original CR and recovery
+admission must retain the approved setting. Do not disable the PDB to
+work around a failed handoff or stale workload cleanup.
 
 1. Prepare a private runtime profile Secret in that namespace following the
    [Operator guide](https://github.com/mrchypark/rhiza/blob/v0.57.0/docs/operator-guide-ko.md).

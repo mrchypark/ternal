@@ -103,6 +103,7 @@ jobs:
           python3 deploy/release/tag-release-workflow.test.py
           sh deploy/release/verify-candidate-capsule.test.sh
           sh deploy/vind/helm-render-check.sh
+          sh deploy/vind/verify-managed-pdb-test.sh
 
       - name: Verify scratch init command dispatch
         timeout-minutes: 15

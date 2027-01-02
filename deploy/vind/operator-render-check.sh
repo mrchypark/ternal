@@ -46,6 +46,37 @@ managed() {
 		--set-string image.digest=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef "$@"
 }
 managed >"$tmp/operator.yaml"
+# Leave the default budget to Rhiza. Only explicit false needs the new field.
+managed_default() {
+	yq -o=json '.' "$1" | jq -se '
+	  ([.[]|select(.kind=="PodDisruptionBudget")]|length==0) and
+	  ([.[]|select(.kind=="RhizaCluster")|.spec|has("podDisruptionBudget")] == [false])' >/dev/null
+}
+managed_default "$tmp/operator.yaml"
+managed --set operator.podDisruptionBudget.enabled=true >"$tmp/explicit-on.yaml"
+managed_default "$tmp/explicit-on.yaml"
+for guard in true false; do
+	managed --set operator.guardOnly="$guard",operator.podDisruptionBudget.enabled=false >"$tmp/opt-out.yaml"
+	yq -o=json '.' "$tmp/opt-out.yaml" | jq -se '
+	  ([.[]|select(.kind=="RhizaCluster")|.spec.podDisruptionBudget] == [{"enabled":false}]) and
+	  ([.[]|select(.kind=="PodDisruptionBudget")]|length==0)' >/dev/null
+done
+for invalid in 'null' 'false' '{}' '{"enabled":"false"}' '{"enabled":0}' '{"enabled":null}' '{"enabled":true,"other":false}'; do
+	if managed --set-json "operator.podDisruptionBudget=$invalid" >"$tmp/bad-budget.log" 2>&1; then
+		echo "accepted invalid managed PDB: $invalid" >&2
+		exit 1
+	fi
+	grep -F 'operator.podDisruptionBudget requires' "$tmp/bad-budget.log" >/dev/null
+done
+if ha --set operator.podDisruptionBudget.enabled=false >"$tmp/bad-budget.log" 2>&1; then
+	echo 'accepted managed budget override in direct HA' >&2
+	exit 1
+fi
+grep -F 'operator.podDisruptionBudget requires' "$tmp/bad-budget.log" >/dev/null
+managed --set transport.managedRelay.enabled=true,transport.managedRelay.access.enabled=true,transport.managedRelay.pdb.enabled=true >"$tmp/relay.yaml"
+yq -o=json '.' "$tmp/relay.yaml" | jq -se '
+  [.[]|select(.kind=="PodDisruptionBudget")|.spec.selector] ==
+  [{"matchLabels":{"app.kubernetes.io/name":"ternal-relay","app.kubernetes.io/instance":"ternal"}}]' >/dev/null
 cr='select(.kind=="RhizaCluster")'
 yq "$cr" "$tmp/operator.yaml" >"$tmp/cr.yaml"
 test "$(yq '.apiVersion' "$tmp/cr.yaml")" = rhiza.mrchypark.dev/v1alpha2
@@ -63,6 +94,7 @@ test "$(yq '.spec.automaticRecovery' "$tmp/cr.yaml")" = OFF
 test "$(yq '[.spec.workload.podTemplate.spec.containers[0].env[] | select(.name=="TERNAL_GUARD_SERVICE")] | length' "$tmp/cr.yaml")" = 0
 for recovery in A B OFF; do
 	managed --set operator.guardOnly=true --set-string operator.automaticRecovery="$recovery" >"$tmp/guard.yaml"
+	managed_default "$tmp/guard.yaml"
 	test "$(yq "$cr | .spec.automaticRecovery" "$tmp/guard.yaml")" = "$recovery"
 	test "$(yq "$cr | .spec.workload.podTemplate.spec.containers[0].env[] | select(.name==\"TERNAL_GUARD_SERVICE\") | .value" "$tmp/guard.yaml")" = ternal
 	test "$(yq 'select(.kind=="NetworkPolicy") | .spec.ingress[0].from[0].podSelector.matchLabels."app.kubernetes.io/name"' "$tmp/guard.yaml")" = rhiza-operator
@@ -119,6 +151,9 @@ fi
 
 # The default remains operator-free and renders no operator resources.
 ha >"$tmp/ha.yaml"
+yq -o=json '.' "$tmp/ha.yaml" | jq -se '
+  [.[]|select(.kind=="PodDisruptionBudget")|.spec] ==
+  [{"minAvailable":2,"selector":{"matchLabels":{"app.kubernetes.io/name":"ternal","app.kubernetes.io/instance":"ternal"}}}]' >/dev/null
 test "$(yq 'select(.kind=="StatefulSet") | .spec.template.spec.containers[0].env[] | select(.name=="RHIZA_APP_MODE") | .value' "$tmp/ha.yaml")" = direct
 if grep -q 'rhiza-operator' "$tmp/ha.yaml"; then
 	echo 'HA render contains operator resources while disabled' >&2
@@ -131,6 +166,7 @@ fi
 helm template ternal "$chart" --set image.tag=render-check \
 	--set-string secrets.existingSecret=fixture >"$tmp/standalone.yaml"
 test "$(yq 'select(.kind=="Deployment") | .spec.template.spec.containers[0].env[] | select(.name=="RHIZA_APP_MODE") | .value' "$tmp/standalone.yaml")" = direct
+yq -o=json '.' "$tmp/standalone.yaml" | jq -se '[.[]|select(.kind=="PodDisruptionBudget")]|length==0' >/dev/null
 if grep -Eq 'rhiza-operator|ternal-anchor' "$tmp/standalone.yaml"; then
 	echo 'standalone render contains disabled recovery resources' >&2
 	exit 1

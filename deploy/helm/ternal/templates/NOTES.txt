@@ -42,8 +42,14 @@ DATA MODE: {{ default "standalone" .Values.data.mode }}
 {{- end }}
 {{- if eq (default "standalone" .Values.data.mode) "ha" }}
 {{- if .Values.operator.enabled }}
-  The separately installed official Rhiza v0.1.10 Operator owns the embedded
-  Deployment, its three initial voters, identity handoff, membership and PDB.
+  The separately installed official Rhiza v0.1.13 Operator owns the embedded
+  Deployment, its three initial voters, identity handoff and membership.
+{{- if and (hasKey .Values.operator "podDisruptionBudget") (not .Values.operator.podDisruptionBudget.enabled) }}
+  WARNING: writer PDB disabled. Voluntary disruptions can remove quorum.
+{{- else }}
+  Verify a single matching writer budget before draining nodes. A relay PDB
+  does not protect the voters. Never add a second budget over managed Pods.
+{{- end }}
   Confirm before-ack in the external flattened runtime profile.
   Check `kubectl get rhizacluster` status/readiness and `/ready`. Do not scale or replace Pods by hand.
 {{- if .Values.operator.guardOnly }}

@@ -11,6 +11,9 @@ out=$(printf '%s\n' "$fixture" | overlay rhiza-operator fixture)
 printf '%s\n' "$out" | jq -e --argjson inputList "$fixture" '
   (.items[2:] | map(select(.kind=="ValidatingAdmissionPolicy"))) as $policies |
   ([$policies[].spec.validations[].expression]|join(" ")) as $all |
+  "ghcr.io/mrchypark/rhiza-operator" as $repo |
+  "@sha256:6337f37d00fa8b36769416214e2bc44890c302173d4f7432276551ba4b130d9c" as $digest |
+  ($all | contains("c.image in "+([$repo+$digest,$repo+":v0.1.13"+$digest]|tojson))) and
   (.items[:2] == $inputList.items) and (.items|length == 8) and
   ($policies|length == 3) and
   (all($policies[]; .spec.failurePolicy == "Fail" and
@@ -20,7 +23,7 @@ printf '%s\n' "$out" | jq -e --argjson inputList "$fixture" '
     (["deployments","replicasets","statefulsets","daemonsets","pods","pods/ephemeralcontainers","deployments/scale","replicasets/scale","rhizaclusters/scale"]|sort)) and
   (["system:serviceaccount:kube-system:deployment-controller",
     "system:serviceaccount:kube-system:replicaset-controller","o.kind == \u0027Deployment\u0027",
-    "o.kind == \u0027ReplicaSet\u0027","rhiza-operator@sha256:15874a016edd02688ff944788b2be1c42adc9a8e1676cb7d340e3eee07774edc",
+    "o.kind == \u0027ReplicaSet\u0027",
     "!has(c.command)", "!has(c.envFrom)", "request.name == \"ternal\"", "request.resource.group",
     "request.userInfo.username == \"fixture-admin\"", "object.spec.replicas in [3, 5]"] |
     all(.[]; . as $needle | $all | contains($needle)))

@@ -18,7 +18,7 @@ exercise the published SDK. The operator checks the actual Secret on reconcile. 
 {{- if not (and (kindIs "map" $runtime) (hasKey $runtime "Storage") (kindIs "map" $runtime.Storage)) -}}
 {{- fail "runtime.json must be a JSON object with a Storage object" -}}
 {{- end -}}
-{{- $expectedInit := "ghcr.io/mrchypark/rhiza-operator@sha256:15874a016edd02688ff944788b2be1c42adc9a8e1676cb7d340e3eee07774edc" -}}
+{{- $expectedInit := "ghcr.io/mrchypark/rhiza-operator@sha256:6337f37d00fa8b36769416214e2bc44890c302173d4f7432276551ba4b130d9c" -}}
 {{- if or (hasKey $runtime "EmbeddedRuntime") (hasKey $runtime "GuardOnly") (hasKey $runtime "SQLSecret") (ne $runtime.ApplicationProtocol "rhiza-managed-request-append-only/v1") (ne $runtime.EvidenceFormat "rhiza-managed-request-append-only/v1") (ne $runtime.ProfileSecretName $profile) (ne (int $runtime.PeerPort) $port) (ne $runtime.InitImage $expectedInit) (ne $runtime.Storage.objstore_durability "before-ack") -}}
 {{- fail "managed profile requires flattened v0.57.0 schema, pinned official init image, matching protocol/profile/peerPort, and before-ack durability without legacy fields" -}}
 {{- end -}}
@@ -54,6 +54,10 @@ spec:
   replicas: 3
   automaticRecovery: {{ .Values.operator.automaticRecovery | quote }}
   deletionPolicy: Orphan
+  {{- if and (hasKey .Values.operator "podDisruptionBudget") (not .Values.operator.podDisruptionBudget.enabled) }}
+  podDisruptionBudget:
+    enabled: false
+  {{- end }}
   workload:
     podTemplate:
       metadata:
