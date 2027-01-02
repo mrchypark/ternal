@@ -2,6 +2,7 @@ package vind
 
 import (
 	"bytes"
+	"encoding/json"
 	"os/exec"
 	"strings"
 	"testing"
@@ -67,6 +68,15 @@ func TestEmbeddedClusterRender(t *testing.T) {
 		t.Fatal("managed host lacks its expected ServiceAccount token for the trust anchor")
 	}
 	app := pod["containers"].([]map[string]any)[0]
+	hook, err := json.Marshal(app["lifecycle"])
+	if err != nil || string(hook) != `{"preStop":{"sleep":{"seconds":5}}}` {
+		t.Fatal("guarded application lifecycle differs from the TrustGuard contract")
+	}
+	for _, init := range pod["initContainers"].([]map[string]any) {
+		if _, ok := init["lifecycle"]; ok {
+			t.Fatal("unexpected lifecycle on managed initializer")
+		}
+	}
 	guards := 0
 	for _, entry := range app["env"].([]any) {
 		if env, ok := entry.(map[string]any); ok && env["name"] == operator.GenerationGuardEnv && env["value"] == operator.BeforeAckVersion {

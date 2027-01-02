@@ -29,6 +29,14 @@ render() {
     sh "$d/render-managed-trustguard.sh" "$tmp/base" "$tmp/cr" "$1" "${2-rhiza-operator}" kubernetes-admin
 }
 render "$tmp/profile" >"$tmp/out"
+jq -e '[
+    .items[] | select(.kind=="ValidatingAdmissionPolicy" and (.metadata.name | startswith("ternal-trustguard-api-"))) |
+    .spec.validations as $v |
+    ([$v[] | select(.message=="managed trustguard: invalid official initializer") |
+      .expression | select(contains("!has(c.lifecycle)"))] | length)==1 and
+    ([$v[] | select(.message=="managed trustguard: invalid managed application") |
+      .expression | select(contains("has(c.lifecycle) && !has(c.lifecycle.postStart) && !has(c.lifecycle.stopSignal) && has(c.lifecycle.preStop) && !has(c.lifecycle.preStop.exec) && !has(c.lifecycle.preStop.httpGet) && !has(c.lifecycle.preStop.tcpSocket) && has(c.lifecycle.preStop.sleep) && c.lifecycle.preStop.sleep.seconds == 5 && !has(c.envFrom)"))] | length)==1
+  ] == [true,true]' "$tmp/out" >/dev/null
 jq -e '([.items[] | select(.kind=="ValidatingAdmissionPolicy" and (.metadata.name | startswith("ternal-trustguard-api-"))) |
     .spec.validations | map(.expression) | join(" ") |
     select(contains("rhiza-prepare-identity") and contains("rhiza-await-bootstrap-plan") and
