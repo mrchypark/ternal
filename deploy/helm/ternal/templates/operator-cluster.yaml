@@ -20,7 +20,7 @@ exercise the published SDK. The operator checks the actual Secret on reconcile. 
 {{- end -}}
 {{- $expectedInit := "ghcr.io/mrchypark/rhiza-operator@sha256:6337f37d00fa8b36769416214e2bc44890c302173d4f7432276551ba4b130d9c" -}}
 {{- if or (hasKey $runtime "EmbeddedRuntime") (hasKey $runtime "GuardOnly") (hasKey $runtime "SQLSecret") (ne $runtime.ApplicationProtocol "rhiza-managed-request-append-only/v1") (ne $runtime.EvidenceFormat "rhiza-managed-request-append-only/v1") (ne $runtime.ProfileSecretName $profile) (ne (int $runtime.PeerPort) $port) (ne $runtime.InitImage $expectedInit) (ne $runtime.Storage.objstore_durability "before-ack") -}}
-{{- fail "managed profile requires flattened v0.57.0 schema, pinned official init image, matching protocol/profile/peerPort, and before-ack durability without legacy fields" -}}
+{{- fail "managed profile requires flattened v0.57.1 schema, pinned official init image, matching protocol/profile/peerPort, and before-ack durability without legacy fields" -}}
 {{- end -}}
 {{- if .Values.operator.guardOnly -}}
 {{- $policy := default (dict) $runtime.Policy -}}
@@ -44,6 +44,10 @@ kind: RhizaCluster
 metadata:
   name: {{ .Release.Name }}
   namespace: {{ .Release.Namespace }}
+  {{- if .Values.operator.liveBlueGreen }}
+  annotations:
+    rhiza.mrchypark.dev/upgrade-strategy: LiveBlueGreen
+  {{- end }}
 spec:
   logicalID: {{ .Values.data.clusterID | quote }}
   genesisIntent: Create

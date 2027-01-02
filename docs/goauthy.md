@@ -15,6 +15,12 @@ Register one confidential client with:
 - an ID-token audience containing the client ID and matching `azp` when the
   provider emits `azp` or multiple audiences.
 
+The provider redirects by GET to `/auth/callback`. That route returns only a
+static, no-store landing page. The browser needs JavaScript to submit the code
+and state in a same-origin form POST to the same path. Only POST exchanges the
+code and sets a session, then returns 303 to `/`. Do not cache the landing page,
+log callback query strings or bodies, or replay a POST on upstream errors.
+
 Configure Ternal through the provider-neutral `TERNAL_OIDC_*` variables in
 [configuration](configuration.md). Discovery, JWKS, issuer, endpoints, state,
 nonce, PKCE, audience, authorized party, subject, and groups are validated by

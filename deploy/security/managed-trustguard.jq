@@ -96,16 +96,26 @@ check(($base|length)==1;"one base required")
       all($a.args,$b.args; ([.[]|select(.==$sdk.uid)]|length)==1));"unexpected SDK initializer contract")
 | check(($operator|test("^[a-z0-9][-a-z0-9.]*$")) and $operator!=sa and ($installer|length)>0;"invalid identity")
 | ("system:serviceaccount:"+$ns+":"+$operator) as $op
+| "rhiza.mrchypark.dev/upgrade-strategy" as $strategy
+| ($c.metadata.annotations[$strategy]=="LiveBlueGreen") as $live
+| check(($c.metadata.annotations[$strategy]==null or $live) and
+    (if $live then $c.spec.automaticRecovery=="A" and $c.spec.workload.podTemplate.metadata.annotations==null else true end);
+    "expected a fresh guarded first revision")
 | $base[0] | check(.kind=="List" and .items[0].kind=="Namespace" and .items[0].metadata.name==$ns and .items[1].data.clusterID==$c.spec.logicalID and .items[3].subjects[0].name==sa and ([.items[]|select(.kind==vap and (.metadata.name|startswith("ternal-trustguard-api-")))]|length)==2;"expected dedicated HA guard base")
 | check((.items[1].metadata.name as $anchor | $app.env | any(.name=="TERNAL_TRUST_ANCHOR_CONFIGMAP" and .value==$anchor)) and ($c.spec.automaticRecovery|IN("A","B","OFF")) and ($c.spec.persistentVolume==null) and ($c.spec.applicationProtocol=="rhiza-managed-request-append-only/v1"); "invalid trust or recovery policy")
 | .items |= map(if .kind==vap and (.metadata.name|startswith("ternal-trustguard-api-")) then managed($c;$sdk.profile;$op;(.metadata.name|startswith("ternal-trustguard-api-pods-"));$sdk) else . end)
 | .items += [
     scope("ternal-managed-profile-"+$ns;$ns;"";"v1";"secrets";["CREATE","UPDATE","DELETE"];
-       "request.name != \($sdk.profile|tojson)"),
+       "request.name != \($sdk.profile|tojson)" +
+       (if $live then
+         " && (!request.name.startsWith('rhiza-profile-') || (request.operation == 'CREATE' && request.userInfo.username == \($op|tojson) && request.name.matches('^rhiza-profile-[0-9a-f]{40}$') && object.immutable == true && object.data.size() == 1 && 'runtime.json' in object.data && !has(object.metadata.ownerReferences)))"
+        else "" end)),
     scope("ternal-managed-cluster-"+$ns;$ns;"rhiza.mrchypark.dev";"v1alpha2";"rhizaclusters";["CREATE","UPDATE","DELETE"];
        # Bootstrap allows only the source. Bind live Service evidence and
        # the initial UID before permitting any GuardOnly recovery target.
        "request.operation == 'CREATE' && object.spec.logicalID == \($c.spec.logicalID|tojson) && object.spec.runtimeProfileRef.name == \($sdk.profile|tojson) && object.spec.runtimeProfileRef.key == 'runtime.json' && object.spec.applicationProtocol == 'rhiza-managed-request-append-only/v1' && object.spec.genesisIntent == 'Create' && !has(object.spec.persistentVolume) && " +
        "!has(object.spec.podDisruptionBudget)" +
+       (if $live then " && object.metadata.annotations['rhiza.mrchypark.dev/upgrade-strategy'] == 'LiveBlueGreen'"
+        else " && (!has(object.metadata.annotations) || !('rhiza.mrchypark.dev/upgrade-strategy' in object.metadata.annotations))" end) +
        " && object.spec.replicas == 3 && request.name == \($c.metadata.name|tojson) && request.userInfo.username == \($installer|tojson) && object.spec.automaticRecovery == \($c.spec.automaticRecovery|tojson)")
 ]

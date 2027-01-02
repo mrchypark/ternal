@@ -229,11 +229,18 @@ func (s *Store) OperatorHandler() http.Handler {
 	return http.NotFoundHandler()
 }
 
-// WithGuardProbe lets the SDK answer operator challenges against the same
-// live host that serves SQL. Direct apps have no guard and retain their router.
-func (s *Store) WithGuardProbe(next http.Handler) http.Handler {
+// HandoffWait bounds both the SDK drain lease and the wait for verified Green
+// targets. Allow one managed startup window, including archive restoration.
+const HandoffWait = 5 * time.Minute
+
+// WithLiveHandoff keeps the operator controls, write queue and forwarding in
+// Rhiza. Direct apps have no guard and retain their router.
+func (s *Store) WithLiveHandoff(next http.Handler) http.Handler {
 	if app, ok := s.db.db.(managedruntime.App); ok {
-		return managedruntime.WithGuardProbe(next, app)
+		return managedruntime.WithLiveHandoff(next, app, managedruntime.LiveHandoffOptions{
+			Wait:           HandoffWait,
+			ReadinessPaths: []string{"/ready", "/health"},
+		})
 	}
 	return next
 }
@@ -2582,7 +2589,7 @@ func (s *Store) ObjectStoreStats() (rhiza.ObjectStoreStats, bool) {
 	return eng.ObjectStoreStats()
 }
 
-// WatchTables subscribes to zero-consensus table-scoped commit wakeups from Rhiza v0.57.0.
+// WatchTables subscribes to zero-consensus table-scoped commit wakeups from Rhiza v0.57.1.
 func (s *Store) WatchTables(tables ...string) (<-chan uint64, func(), error) {
 	eng, ok := s.eventEngine()
 	if !ok {

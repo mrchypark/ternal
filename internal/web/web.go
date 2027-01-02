@@ -135,6 +135,10 @@ func (s *Server) Index(w http.ResponseWriter, r *http.Request) {
 		var err error
 		data.Tables, data.Title, data.Description, err = s.view(r, data.Identity, data.View)
 		if err != nil {
+			if store.IsReadUnavailable(err) {
+				http.Error(w, "Workspace temporarily unavailable.", http.StatusServiceUnavailable)
+				return
+			}
 			http.Error(w, "Unable to load the workspace.", http.StatusInternalServerError)
 			return
 		}

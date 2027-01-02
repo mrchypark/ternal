@@ -73,12 +73,15 @@ data:
 operator:
   enabled: false
   # The Operator creates the writer PDB by default. Do not set podDisruptionBudget:
-  # the embedded Rhiza Core SDK v0.57.0 rejects this CR field even when enabled.
-  # External Secret, key runtime.json, flattened v0.57.0 profile, before-ack.
+  # the embedded Rhiza Core SDK v0.57.1 rejects this CR field even when enabled.
+  # External Secret, key runtime.json, flattened v0.57.1 profile, before-ack.
   runtimeProfileSecret: ""
-  # New isolated deployment only. Requires an immutable flattened v0.57.0 profile,
+  # New isolated deployment only. Requires an immutable flattened v0.57.1 profile,
   # additional RBAC and an independent Service created after initial readiness.
   guardOnly: false
+  # Greenfield, first revision only. Requires a separately approved target
+  # profile and a scoped Blue-to-Green forwarding rule before handoff.
+  liveBlueGreen: false
   # Allow the same-namespace L7 proxy labeled ternal.dev/guard-proxy=<release>
   # only after verifying it rejects /recovery/probe and equivalent paths.
   trustedGuardProxy: false

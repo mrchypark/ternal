@@ -379,7 +379,7 @@ func (d *rhizaSQL) executeWithTransientRetry(ctx context.Context, request rhiza.
 	backoffs := []time.Duration{250 * time.Millisecond, 750 * time.Millisecond}
 	response, err := d.db.Execute(ctx, request)
 	for _, delay := range backoffs {
-		if err == nil || response.Status == rhiza.MutationCommitted || response.Status == rhiza.MutationRejected || !isTransientExecuteError(err) {
+		if err == nil || response.Status == rhiza.MutationCommitted || response.Status == rhiza.MutationRejected || !isTransientSQLError(err) {
 			return response, err
 		}
 		select {
@@ -392,7 +392,18 @@ func (d *rhizaSQL) executeWithTransientRetry(ctx context.Context, request rhiza.
 	return response, err
 }
 
-func isTransientExecuteError(err error) bool {
+// IsReadUnavailable identifies SDK availability errors on read-only queries.
+// Rhiza wraps a sealed generation in ErrDurabilityUnavailable. Never classify
+// ambiguous writes or generic trust, authorization or query errors by text.
+func IsReadUnavailable(err error) bool {
+	if errors.Is(err, rhiza.ErrCommitUnknown) || errors.Is(err, rhiza.ErrReadVersionMismatch) ||
+		errors.Is(err, ErrValidation) || errors.Is(err, ErrConflict) {
+		return false
+	}
+	return isTransientSQLError(err)
+}
+
+func isTransientSQLError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}

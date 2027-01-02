@@ -2,7 +2,7 @@
 
 ## Supported runtime
 
-Ternal uses Rhiza v0.57.0 and Go 1.27.5. The application opens Rhiza in
+Ternal uses Rhiza v0.57.1 and Go 1.27.5. The application opens Rhiza in
 process via `managedruntime.OpenAppFromEnvironment`. The chart selects
 direct startup for one voter, or `data.mode=ha` for three voters. In HA,
 `operator.enabled=true` selects the official managed Deployment and
@@ -23,13 +23,13 @@ before another step. Never overlap scaling and recovery. A new Pod alone is not 
 Ternal does not provide an in-place upgrade, mixed-version quorum, automatic
 archive adoption, or downgrade path. Preserve the existing DataDir, archive,
 and identity; use a new greenfield namespace for a new installation.
-The [v0.57.0 release](https://github.com/mrchypark/rhiza/releases/tag/v0.57.0)
-requires a fresh Local directory or new cluster and unused archive prefix.
+For [v0.57.1](https://github.com/mrchypark/rhiza/releases/tag/v0.57.1)
+Ternal requires a fresh Local directory or new cluster and unused archive prefix.
 No rolling upgrade or physical restore of previous-release data is supported.
-Ternal qualifies only fresh v0.57.0 state and does not reuse v0.56.0 or earlier
+Ternal qualifies only fresh v0.57.1 state and does not reuse v0.57.0 or earlier
 WALs, materializations, checkpoints, archives, or Local backup archives. Mixed
-v0.56.0/v0.57.0 peers are unsupported; use the previous release for any
-logical export. Rhiza v0.57.0's optional archive compression and inline archive
+v0.57.0/v0.57.1 peers are unsupported; use the previous release for any
+logical export. Rhiza v0.57.1's optional archive compression and inline archive
 tails remain disabled for Ternal; older readers cannot open those formats.
 
 Direct Rhiza SQL uses policy 7. Managed SQL uses policy 9 and the
@@ -41,7 +41,7 @@ verified old runtime, then import it into a fresh cluster if migration is
 required.
 
 SQL policy 7 is not a native catalog version. Ternal's ordinary SQL-only SDK
-path also opens the LatticeDB backing catalog. Rhiza v0.57.0 uses LatticeDB Go
+path also opens the LatticeDB backing catalog. Rhiza v0.57.1 uses LatticeDB Go
 v0.19.0. Its new native catalogs are rejected by the upstream v0.16.1 runtime.
 This does not establish SQL-row corruption or the exact rewrite point
 of an existing Ternal DataDir. Qualification must use a fresh DataDir and new
@@ -96,7 +96,7 @@ host account for another application.
 
 ### Authority boundary before enabling managed admission
 
-The [official host template](https://github.com/mrchypark/rhiza/blob/v0.57.0/pkg/operator/bootstrap_members_v1alpha2.go)
+The [official host template](https://github.com/mrchypark/rhiza/blob/v0.57.1/pkg/operator/bootstrap_members_v1alpha2.go)
 sets `automountServiceAccountToken: true` for the **Pod**, not only for
 `ternal-api`. The two initializers run under that same principal. Adding
 the Role above grants both initializers the same anchor write authority as
@@ -160,7 +160,7 @@ an isolated single-node lab:
 three co-located voters do not exercise physical host loss.
 
 Create an immutable Secret named `ternal-profile` with a single
-`runtime.json` key following the [guarded embedded contract](https://github.com/mrchypark/rhiza/blob/v0.57.0/docs/guarded-before-ack-recovery.md).
+`runtime.json` key following the [guarded embedded contract](https://github.com/mrchypark/rhiza/blob/v0.57.1/docs/guarded-before-ack-recovery.md).
 Use these non-secret fields plus the matching private storage parameters:
 
 ```json
@@ -248,43 +248,46 @@ Enforce ingress policy and protect labels from spoofing. The authenticated
 probe shares port 3000 with readiness; protect in-cluster traffic since
 the operator transmits a bearer over HTTP. The default guarded policy allows
 only this namespace's operator on 3000. For application clients, first qualify
-a trusted L7 proxy that refuses `/recovery/probe` and normalized aliases,
+a trusted L7 proxy that refuses `/recovery`, all its descendants and normalized aliases,
 then opt in at initial install with `operator.trustedGuardProxy=true` and
 label only that same-namespace proxy `ternal.dev/guard-proxy=ternal`. A
 NetworkPolicy alone does not filter HTTP paths. Public Gateway and bundled
 relay routing are rejected for this profile.
 
-Pinning [Operator v0.1.13](https://github.com/mrchypark/rhiza/releases/tag/operator/v0.1.13)
-does not enable LiveBlueGreen. Its successor and retirement fixes do not
-authorize a new target profile in Ternal. The published Operator image
-provides the bootstrap helper, not the standalone handoff gateway. This chart does
-not provision `serve-handoff-gateway`, a second writer generation for
-planned handoff, or a traffic-switch policy. `trustedGuardProxy` only
-opens an ingress path; do not grant that label to a generic REST/SSE
-forwarder without verifying the probe exclusion above. Planned handoff
-also requires an application-level check of write ownership, the external
-trust anchor and SSE reconnect behavior across the switch. Guarded quorum
-recovery alone does not establish those guarantees.
-
-Without a handoff ConfigMap (HTTP 404), the Operator selects
-[pod-native handoff](https://github.com/mrchypark/rhiza/releases/tag/operator/v0.1.11).
-That requires Core v0.57.1 handoff support, not Ternal's pinned v0.57.0.
+For a planned LiveBlueGreen change, leave the Service's `-handoff`
+ConfigMap absent (HTTP 404, not forbidden). The
+[Operator](https://github.com/mrchypark/rhiza/blob/operator/v0.1.13/pkg/operator/guard_live.go)
+then uses the embedded
+[Core middleware](https://github.com/mrchypark/rhiza/blob/v0.57.1/pkg/managedruntime/live_handoff.go)
+on the application listener. No standalone gateway or duplicate traffic
+controller is required. Middleware installation by itself does not authorize
+a target generation, change admission policy or prove activation.
 Keep `/recovery/drain`, `/recovery/drain-abort`, `/recovery/handoff` and
 their normalized aliases off public routes alongside `/recovery/probe`.
+The SDK keeps `/ready` and `/health` local during forwarding. During drain
+they return 204, **not** proof of an active writer. Confirm authenticated
+quorum, cutover and an actual application operation independently.
 
-Do **not** route all Ternal GETs through either handoff implementation's
-read retry path. `GET /agents/authorized-keys` calls
-`PublishAuthorizedKeysSnapshot`, and `GET /auth/callback` exchanges a
-single-use authorization code. These need write admission/draining and
-no transparent retry, not just removal from `--read-post-paths`. Require
-a method/path write override or a separately fenced route for them.
+Rhiza classifies GET, HEAD and OPTIONS as reads. Key snapshot publication
+uses `POST /agents/authorized-keys`; the OIDC browser callback GET only
+prepares a form and the same-origin POST exchanges the single-use code.
+No POST is on the SDK's read-retry list. Each in-flight write must finish
+inside the Operator's 25-second drain call. New writes wait for verified
+Green targets (five-minute lease, 256 pending, 1 MiB default body limit).
+Budget client and ingress deadlines for queuing plus Green processing.
+A timeout is not proof that a write failed; never blindly replay it.
 Retain external anchor CAS and PendingWrite checks across both generations.
 
 An existing `GET /events` stream stays on Blue. Its table wakeups are
 coalesced, presence is best effort, and neither is a replay cursor.
-After the old stream closes and EventSource reconnects, the portal uses
-the subsequent `ready` event to refresh its authorized view. This does
-not force a still-open stream to reconnect or guarantee event continuity.
+Guarded streams check a linearizable read before opening and at each
+25-second heartbeat (5-second check timeout). A failed check closes an
+existing stream or returns 503 on a new one. After EventSource reconnects,
+the portal uses the subsequent `ready` event to refresh its authorized view.
+This is state resynchronization, not uninterrupted delivery of every event.
+See the [first-revision handoff procedure](live-blue-green.md) before
+changing a managed workload. Only temporary read unavailability is mapped
+to 503 for SDK retry; writes are not replayed. Client deadlines still apply.
 
 After the three original voters are Ready, render the independent Service
 from the source CR's live UID, review it and create it **once**:
@@ -400,7 +403,7 @@ Use the matching chart CRD and Role (including `delete` on
 `policy/poddisruptionbudgets`). Keep the default writer PDB enabled:
 on a fresh NoPVC install it is owned by the generation's Deployment and
 allows one unavailable Pod. **Omit `spec.podDisruptionBudget` entirely.**
-Although the v0.1.13 CRD accepts this field, Ternal's Core v0.57.0
+Although the v0.1.13 CRD accepts this field, Ternal's Core v0.57.1
 strict decoder rejects it even with `enabled: true`. An isolated run
 with `enabled: false` put the application in a crash loop with
 `unknown field "podDisruptionBudget"`. Filtering the field in the
@@ -409,8 +412,8 @@ Kubernetes. Initial and recovery admission therefore require its absence;
 the Operator default applies. PDB opt-out is not supported.
 
 1. Prepare a private runtime profile Secret in that namespace following the
-   [Operator guide](https://github.com/mrchypark/rhiza/blob/v0.57.0/docs/operator-guide-ko.md).
-   Its `runtime.json` must use the flattened v0.57.0 schema, the matching protocol
+   [Operator guide](https://github.com/mrchypark/rhiza/blob/v0.57.1/docs/operator-guide-ko.md).
+   Its `runtime.json` must use the flattened v0.57.1 schema, the matching protocol
    and evidence format, an isolated archive with before-ack durability, and
    the correct profile Secret name. Keep credentials out of chart values.
 2. Configure a fresh Ternal release with `data.mode=ha`, `operator.enabled=true`
@@ -427,7 +430,7 @@ the Operator default applies. PDB opt-out is not supported.
    write and read through the Service. A rendered CR, a ready controller
    or successful profile creation is not evidence of application readiness.
 
-Outside GuardOnly the official [embedded runtime](https://github.com/mrchypark/rhiza/blob/v0.57.0/docs/embedded-operator.md)
+Outside GuardOnly the official [embedded runtime](https://github.com/mrchypark/rhiza/blob/v0.57.1/docs/embedded-operator.md)
 owns bootstrap, membership and learner repair. A managed Pod loss with quorum
 should be validated by checking the replacement's new identity, completed
 catch-up and promotion, then reading prior writes and committing new ones.

@@ -205,6 +205,9 @@
 {{- $singleNodeEnabled := $singleNode.enabled | default false -}}
 {{- $operator := default dict .Values.operator -}}
 {{- $operatorEnabled := $operator.enabled | default false -}}
+{{- if or (not (kindIs "bool" $operator.liveBlueGreen)) (and $operator.liveBlueGreen (not (and $operatorEnabled $haMode $operator.guardOnly (eq $operator.automaticRecovery "A")))) -}}
+{{- fail "operator.liveBlueGreen requires managed GuardOnly HA and automaticRecovery=A" -}}
+{{- end -}}
 {{- if .Release.IsUpgrade -}}
 {{- if $operatorEnabled -}}
 {{- fail "managed RhizaCluster is install-only; use the official Rhiza upgrade procedure, not an in-place Helm conversion" -}}
@@ -245,7 +248,7 @@
 {{- fail "operator.enabled requires data.mode=ha" -}}
 {{- end -}}
 {{- if hasKey $operator "podDisruptionBudget" -}}
-{{- fail "operator.podDisruptionBudget is unsupported by the embedded Rhiza Core SDK v0.57.0; omit the field to retain the Operator's default writer PDB" -}}
+{{- fail "operator.podDisruptionBudget is unsupported by the embedded Rhiza Core SDK v0.57.1; omit the field to retain the Operator's default writer PDB" -}}
 {{- end -}}
 {{- if or (not (kindIs "bool" $operator.guardOnly)) (not (has $operator.automaticRecovery (list "OFF" "A" "B"))) -}}
 {{- fail "operator.guardOnly must be boolean and operator.automaticRecovery must be OFF, A or B" -}}

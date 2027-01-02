@@ -37,6 +37,7 @@ jq '.metadata.uid="11111111-1111-1111-1111-111111111111" |
 jq '{kind:"Service",apiVersion:"v1",metadata:{namespace:.metadata.namespace,name:.metadata.name,
     uid:"22222222-2222-2222-2222-222222222222",annotations:{"rhiza.mrchypark.dev/embedded-guard-armed":("a"*64)}},
     spec:{selector:{"rhiza.mrchypark.dev/cluster-uid":.metadata.uid,"rhiza.mrchypark.dev/generation":"0"}}}' "$tmp/source" >"$tmp/service"
+sh "$d/managed-live-filters.test.sh" "$tmp"
 recovery() {
     jq -e --slurpfile source "$tmp/source" --slurpfile service "$1" -f "$d/managed-recovery-opt-in.jq" "$tmp/out"
 }

@@ -6,6 +6,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -14,9 +16,39 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/mrchypark/rhiza"
+	"github.com/mrchypark/rhiza/pkg/recovery"
 	"github.com/mrchypark/ternal/internal/auth"
 	"github.com/mrchypark/ternal/internal/store"
 )
+
+func TestReadErrorHandoffStatus(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{fmt.Errorf("%w: verify managed archive generation: %w", rhiza.ErrDurabilityUnavailable, recovery.ErrArchiveSealed), 503},
+		{rhiza.ErrNotReady, 503},
+		{rhiza.ErrOverloaded, 503},
+		{rhiza.ErrQuorumUnavailable, 503},
+		{errors.New(rhiza.ErrNotReady.Error()), 500},
+		{errors.New("database trust state does not match trust anchor"), 500},
+		{errors.Join(rhiza.ErrCommitUnknown, rhiza.ErrDurabilityUnavailable), 500},
+		{errors.Join(rhiza.ErrInvalidRequest, rhiza.ErrNotReady), 500},
+		{errors.Join(context.Canceled, rhiza.ErrNotReady), 500},
+	} {
+		w := httptest.NewRecorder()
+		writeReadError(w, fmt.Errorf("private detail: %w", tc.err))
+		if w.Code != tc.want || strings.Contains(w.Body.String(), "private detail") {
+			t.Fatalf("%v: got %d %s, want redacted %d", tc.err, w.Code, w.Body.String(), tc.want)
+		}
+	}
+	w := httptest.NewRecorder()
+	writeStoreError(w, rhiza.ErrDurabilityUnavailable)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("write status changed: %d", w.Code)
+	}
+}
 
 func TestInternalErrorsDoNotExposeDetails(t *testing.T) {
 	w := httptest.NewRecorder()

@@ -18,6 +18,28 @@ import (
 	"github.com/mrchypark/ternal/internal/store"
 )
 
+func TestEventsSealClosesBlueStream(t *testing.T) {
+	w := httptest.NewRecorder()
+	tick := make(chan time.Time, 2)
+	tick <- time.Now()
+	tick <- time.Now()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	checks := 0
+	streamEvents(w, ctx, "hosts", nil, nil, tick, func() bool {
+		checks++
+		return checks < 3
+	})
+	if ctx.Err() != nil || checks != 3 || w.Body.String() != "event: ready\ndata: {\"view\":\"hosts\"}\n\n: keepalive\n\n" {
+		t.Fatalf("expected EOF on seal; checks=%d body=%q", checks, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	streamEvents(w, ctx, "hosts", nil, nil, tick, func() bool { return false })
+	if w.Code != 503 || strings.Contains(w.Body.String(), "event: ready") {
+		t.Fatalf("sealed Blue should allow SDK read retry: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestEventsSSEWatchTablesAndEphemeral(t *testing.T) {
 	t.Setenv("TERNAL_DEV_HEADERS", "1")
 	s, err := store.Open(context.Background(), t.TempDir())
@@ -157,7 +179,7 @@ func TestAgentAuthorizedKeysWaitWakesOnGrant(t *testing.T) {
 	fetch := func(query string) (*http.Response, error) {
 		now := time.Now().Unix()
 		payload := deviceauth.AuthorizedKeysPayload(device.SerialNumber, endpoint, fp, now, "ops")
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/agents/authorized-keys?"+query, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/agents/authorized-keys?"+query, nil)
 		if err != nil {
 			return nil, err
 		}

@@ -30,7 +30,7 @@ function connectPortalEvents() {
     return;
   }
   const view = currentPortalView();
-  if (portalEvents && portalEventsView === view) {
+  if (portalEvents && portalEventsView === view && portalEvents.readyState !== EventSource.CLOSED) {
     return;
   }
   if (portalEvents) {
@@ -63,6 +63,20 @@ function connectPortalEvents() {
       queueRefresh();
     }
     connected = true;
+  });
+  source.addEventListener("error", () => {
+    // CONNECTING retries natively. A rejected reconnect (e.g. 401) closes
+    // permanently without another ready event. Re-check the authenticated
+    // fragment; it redirects expired sessions and a successful swap reopens
+    // the stream. Never loop on a stream that couldn't open in the first place.
+    if (source !== portalEvents || source.readyState !== EventSource.CLOSED) {
+      return;
+    }
+    if (connected) {
+      queueRefresh();
+    } else {
+      portalError("Live updates unavailable. Refresh the page to reconnect.");
+    }
   });
   source.addEventListener("update", queueRefresh);
   portalEvents = source;

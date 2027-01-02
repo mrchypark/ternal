@@ -1,19 +1,134 @@
 package store
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mrchypark/rhiza/pkg/managedruntime"
 	"github.com/mrchypark/rhiza/pkg/managedsql"
 	"github.com/mrchypark/rhiza/pkg/network"
 	"github.com/mrchypark/rhiza/pkg/operator"
 )
+
+type handoffApp struct{ challengeApp }
+
+func (*handoffApp) AuthorizeGuardAdmin(auth string) error {
+	if auth != "Bearer fixture-operator" {
+		return managedsql.ErrGuardProbeForbidden
+	}
+	return nil
+}
+
+// Signal that the SDK has taken the queued write rather than dispatching it locally.
+type queuedBody struct {
+	io.Reader
+	read chan struct{}
+}
+
+func (b *queuedBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF {
+		close(b.read)
+	}
+	return n, err
+}
+
+func TestLiveHandoff(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	s := &Store{db: &rhizaSQL{db: &handoffApp{}}}
+	blue := s.WithLiveHandoff(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	control := func(path, auth string, want int, targets ...string) {
+		t.Helper()
+		payload := map[string]any{"operation": strings.Repeat("a", 64), "targetUID": "green"}
+		if targets != nil {
+			payload["targets"] = targets
+		}
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(string(body)))
+		r.Header.Set("Authorization", auth)
+		w := httptest.NewRecorder()
+		blue.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s: status %d, want %d", path, w.Code, want)
+		}
+	}
+	const auth = "Bearer fixture-operator"
+	for _, path := range []string{"/recovery/drain", "/recovery/drain-abort", "/recovery/handoff"} {
+		control(path, "Bearer invalid", 403)
+		control("/%72"+path[2:], auth, 403)
+	}
+	control("/recovery/drain", auth, 200)
+	for _, path := range []string{"/ready", "/health"} {
+		w := httptest.NewRecorder()
+		blue.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
+		if w.Code != 204 {
+			t.Fatalf("%s during drain: status %d", path, w.Code)
+		}
+	}
+	green := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/hosts":
+			_, _ = io.Copy(w, r.Body)
+		case r.Method == http.MethodGet && r.URL.Path == "/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "event: ready\n\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer green.Close()
+	body := &queuedBody{Reader: strings.NewReader("queued"), read: make(chan struct{})}
+	write := httptest.NewRequestWithContext(ctx, http.MethodPost, "/hosts", body)
+	result := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		blue.ServeHTTP(result, write)
+	}()
+	select {
+	case <-body.read:
+	case <-done:
+		t.Fatal("write completed on Blue during drain")
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	control("/recovery/handoff", auth, 200, green.Listener.Addr().String())
+	<-done
+	if result.Code != 200 || result.Body.String() != "queued" {
+		t.Fatalf("queued write: %d %q", result.Code, result.Body.String())
+	}
+	server := httptest.NewServer(blue)
+	defer server.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if line, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil || line != "event: ready\n" {
+		t.Fatalf("forwarded SSE: %q, %v", line, err)
+	}
+}
 
 // Exercise the real SDK HTTP middleware. The stub stands in for the host's
 // quorum read only; this is not a cluster recovery test.
@@ -36,7 +151,7 @@ func (a *challengeApp) GuardProbe(_ context.Context, auth, nonce string) (networ
 func TestGuardProbeRouting(t *testing.T) {
 	app := &challengeApp{}
 	s := &Store{db: &rhizaSQL{db: app}}
-	h := s.WithGuardProbe(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := s.WithLiveHandoff(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	const path = "/recovery/probe?nonce="
