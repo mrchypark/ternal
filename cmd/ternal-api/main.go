@@ -82,7 +82,13 @@ func run() (err error) {
 	}
 	// The operator challenges the same port as readiness. Never mount its
 	// authenticated endpoint on the relay listener or route it through OIDC.
-	server := newHTTPServer(bind, s.WithGuardProbe(apiServer.Router()))
+	server := newHTTPServer(bind, s.WithLiveHandoff(apiServer.Router()))
+	if os.Getenv("TERNAL_GUARD_SERVICE") != "" {
+		// A queued request may consume its body-read budget, the SDK drain
+		// lease and a Green response-header wait before writing the response.
+		// Keep relay and operator listeners on the ordinary deadline.
+		server.WriteTimeout += server.ReadTimeout + store.HandoffWait + time.Minute
+	}
 	listener, err := net.Listen("tcp", bind)
 	if err != nil {
 		return err

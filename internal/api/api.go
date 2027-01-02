@@ -12,6 +12,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"reflect"
 	"strconv"
@@ -213,6 +214,7 @@ func (s *Server) Router() http.Handler {
 		r.Get("/oidc-config", s.handleOIDCConfig)
 		r.Get("/login", s.handleAuthLogin)
 		r.Get("/callback", s.handleAuthCallback)
+		r.Post("/callback", s.handleAuthCallback)
 		r.Post("/device/start", s.handleDeviceStart)
 		r.Post("/device/token", s.handleDeviceToken)
 		r.With(auth.RequireAuth, auth.RequireCSRF).Post("/logout", s.handleLogout)
@@ -277,7 +279,8 @@ func (s *Server) Router() http.Handler {
 
 	r.Route("/agents", func(r chi.Router) {
 		r.Post("/heartbeat", s.handleHeartbeat)
-		r.Get("/authorized-keys", s.handleAgentAuthorizedKeys)
+		// Publishing a snapshot advances durable state, even on the long-poll path.
+		r.Post("/authorized-keys", s.handleAgentAuthorizedKeys)
 		r.Post("/authorized-keys/ack", s.handleAgentAuthorizedKeysAck)
 	})
 
@@ -425,7 +428,18 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, authorizationURL, http.StatusFound)
 }
 
+// Providers redirect by GET, which Rhiza may replay during a handoff. Only
+// the same-origin POST may consume a code. The GET response never interpolates
+// credentials, and the POST keeps the signed SameSite=Lax state cookie.
+const callbackScript = `const params = new URLSearchParams(location.search);
+history.replaceState(null, "", "/auth/callback");
+const form = document.forms[0];
+form.elements.code.value = params.get("code");
+form.elements.state.value = params.get("state");
+form.submit();`
+
 func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	if s.auth.EffectiveMode() == auth.AuthModeJWT {
 		writeError(w, http.StatusNotImplemented, "session login is disabled in jwt auth mode")
 		return
@@ -434,11 +448,28 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "OIDC is not configured")
 		return
 	}
-	code := r.URL.Query().Get("code")
-	state := r.URL.Query().Get("state")
+	var params url.Values
+	var parseErr error
+	if r.Method == http.MethodGet {
+		params, parseErr = url.ParseQuery(r.URL.RawQuery)
+	} else {
+		parseErr = r.ParseForm()
+		params = r.PostForm
+	}
+	code, state := params.Get("code"), params.Get("state")
 	stateCookie, err := r.Cookie(auth.OIDCStateCookie)
-	if code == "" || state == "" || err != nil {
+	if parseErr != nil || (r.Method == http.MethodPost && r.URL.RawQuery != "") ||
+		code == "" || state == "" || len(params["code"]) != 1 || len(params["state"]) != 1 || params.Has("error") || err != nil {
 		writeError(w, http.StatusBadRequest, "invalid OIDC callback")
+		return
+	}
+	if r.Method == http.MethodGet {
+		hash := sha256.Sum256([]byte(callbackScript))
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'sha256-"+base64.StdEncoding.EncodeToString(hash[:])+"'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		_, _ = w.Write([]byte(`<!doctype html><title>Signing in</title>
+<form method="post" action="/auth/callback"><input type="hidden" name="code"><input type="hidden" name="state"></form>
+<noscript>Enable JavaScript to complete sign-in.</noscript><script>` + callbackScript + `</script>`))
 		return
 	}
 	claims, err := s.oidc.CompleteLogin(r.Context(), code, state, stateCookie.Value, s.sessionKey)
@@ -451,7 +482,7 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "session creation failed")
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusFound)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
@@ -575,7 +606,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListHosts(w http.ResponseWriter, r *http.Request) {
 	hosts, err := s.store.ListHosts(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeReadError(w, err)
 		return
 	}
 	visible, err := s.authz.FilterVisibleHosts(r.Context(), auth.GetAuth(r), hosts)
@@ -626,7 +657,7 @@ func (s *Server) handleGetHost(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	host, err := s.store.GetHost(r.Context(), id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeReadError(w, err)
 		return
 	}
 	if host == nil {
@@ -671,7 +702,7 @@ func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListPolicies(w http.ResponseWriter, r *http.Request) {
 	policies, err := s.store.ListPolicies(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeReadError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, policies)
@@ -829,7 +860,7 @@ func (s *Server) handleSSHConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	hosts, err := s.store.ListHosts(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeReadError(w, err)
 		return
 	}
 	visible, err := s.authz.FilterVisibleHosts(r.Context(), a, hosts)
@@ -945,7 +976,7 @@ func (s *Server) handleGetEndpointDiscovery(w http.ResponseWriter, r *http.Reque
 	hostID := chi.URLParam(r, "host")
 	host, err := s.store.GetHost(r.Context(), hostID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal server error")
+		writeReadError(w, err)
 		return
 	}
 	if host == nil || !s.canAccessHost(r, host, host.SSHUser) {
@@ -954,7 +985,7 @@ func (s *Server) handleGetEndpointDiscovery(w http.ResponseWriter, r *http.Reque
 	}
 	device, err := s.store.GetDeviceByHostID(r.Context(), host.ID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal server error")
+		writeReadError(w, err)
 		return
 	}
 	if device == nil || device.State == "revoked" {
@@ -963,7 +994,7 @@ func (s *Server) handleGetEndpointDiscovery(w http.ResponseWriter, r *http.Reque
 	}
 	discovery, err := s.store.GetEndpointDiscovery(r.Context(), host.ID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeReadError(w, err)
 		return
 	}
 	if discovery == nil {
@@ -977,7 +1008,7 @@ func (s *Server) handleKeyStatus(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	grant, err := s.store.GetAccessGrant(r.Context(), id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeReadError(w, err)
 		return
 	}
 	if grant == nil {
@@ -1062,8 +1093,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		writeError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
@@ -1082,39 +1112,66 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Clear the server-wide WriteTimeout for this long-lived SSE stream so
-	// connections are not terminated at 60s.
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	keepalive := time.NewTicker(25 * time.Second)
+	defer keepalive.Stop()
+	guarded := os.Getenv("TERNAL_GUARD_SERVICE") != ""
+	current := func() bool {
+		if !guarded {
+			return true
+		}
+		// A local table watch can survive sealing. Ready uses a linearizable
+		// SQL read, unlike the SDK's intentionally local drain health endpoint.
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		return s.store.Ready(ctx) == nil
+	}
+	streamEvents(w, r.Context(), view, watchCh, presenceCh, keepalive.C, current)
+}
+
+func streamEvents(w http.ResponseWriter, ctx context.Context, view string, watchCh <-chan uint64, presenceCh <-chan []byte, keepalive <-chan time.Time, current func() bool) {
+	if !current() {
+		writeError(w, http.StatusServiceUnavailable, "event stream unavailable")
+		return
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+	send := func(format string, args ...any) bool {
+		_, err := fmt.Fprintf(w, format, args...)
+		return err == nil && rc.Flush() == nil
+	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
-	_, _ = fmt.Fprintf(w, "event: ready\ndata: {\"view\":%q}\n\n", view)
-	flusher.Flush()
+	if !send("event: ready\ndata: {\"view\":%q}\n\n", view) {
+		return
+	}
 
-	keepalive := time.NewTicker(25 * time.Second)
-	defer keepalive.Stop()
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		case tip, open := <-watchCh:
 			if !open {
 				return
 			}
-			_, _ = fmt.Fprintf(w, "event: update\ndata: {\"tip\":%d,\"view\":%q}\n\n", tip, view)
-			flusher.Flush()
+			if !send("event: update\ndata: {\"tip\":%d,\"view\":%q}\n\n", tip, view) {
+				return
+			}
 		case payload, open := <-presenceCh:
 			if !open {
 				presenceCh = nil
 				continue
 			}
-			_, _ = fmt.Fprintf(w, "event: presence\ndata: %s\n\n", string(payload))
-			flusher.Flush()
-		case <-keepalive.C:
-			_, _ = w.Write([]byte(": keepalive\n\n"))
-			flusher.Flush()
+			if !send("event: presence\ndata: %s\n\n", string(payload)) {
+				return
+			}
+		case <-keepalive:
+			// End stale streams so EventSource reconnects and refreshes on ready.
+			if !current() || !send(": keepalive\n\n") {
+				return
+			}
 		}
 	}
 }
@@ -1133,7 +1190,7 @@ func (s *Server) handleListAccessGrants(w http.ResponseWriter, r *http.Request) 
 		grants, err = s.store.ListUserAccessGrants(r.Context(), identity.User.PrincipalID())
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeReadError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, grants)
@@ -1153,7 +1210,7 @@ func (s *Server) handleListAccessRequests(w http.ResponseWriter, r *http.Request
 		requests, err = s.store.ListUserAccessRequests(r.Context(), identity.User.PrincipalID())
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeReadError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, requests)
@@ -1172,7 +1229,7 @@ func (s *Server) handleListSSHKeys(w http.ResponseWriter, r *http.Request) {
 	}
 	keys, err := s.store.ListSSHKeys(r.Context(), a.User.PrincipalID())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeReadError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, keys)
@@ -1231,7 +1288,7 @@ func (s *Server) handleDeleteSSHKey(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListManufacturingTokens(w http.ResponseWriter, r *http.Request) {
 	tokens, err := s.store.ListManufacturingTokens(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeReadError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, tokens)
@@ -1257,7 +1314,7 @@ func (s *Server) handleCreateManufacturingToken(w http.ResponseWriter, r *http.R
 func (s *Server) handleListManufacturingBatches(w http.ResponseWriter, r *http.Request) {
 	batches, err := s.store.ListManufacturingBatches(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeReadError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, batches)
@@ -1323,7 +1380,7 @@ func (s *Server) handleEnrollDevice(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	devices, err := s.store.ListDevices(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeReadError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, devices)
@@ -1407,7 +1464,8 @@ func (s *Server) handleAgentAuthorizedKeys(w http.ResponseWriter, r *http.Reques
 		if afterGen, parseErr := strconv.ParseInt(r.URL.Query().Get("after_generation"), 10, 64); parseErr == nil && afterGen >= 0 && generation == afterGen {
 			if ch, cancel, watchErr := s.store.WatchTables("access_grants", "ssh_keys", "devices", "hosts"); watchErr == nil {
 				defer cancel()
-				timer := time.NewTimer(25 * time.Second)
+				// A pending publish blocks write drain; finish before the agent's 15s timeout.
+				timer := time.NewTimer(10 * time.Second)
 				defer timer.Stop()
 				for generation == afterGen {
 					select {
@@ -1565,10 +1623,19 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 func (s *Server) handleListAuditEvents(w http.ResponseWriter, r *http.Request) {
 	events, err := s.store.ListAuditEvents(r.Context(), 100)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeReadError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, events)
+}
+
+// Only use for read-only requests: during handoff the SDK may replay a 503 on Green.
+func writeReadError(w http.ResponseWriter, err error) {
+	if store.IsReadUnavailable(err) {
+		writeError(w, http.StatusServiceUnavailable, "store unavailable")
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "internal server error")
 }
 
 func writeStoreError(w http.ResponseWriter, err error) {

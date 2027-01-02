@@ -2,6 +2,7 @@ package vind
 
 import (
 	"bytes"
+	"encoding/json"
 	"os/exec"
 	"strings"
 	"testing"
@@ -20,7 +21,7 @@ func TestEmbeddedClusterRender(t *testing.T) {
 	const data = `{
 		"ApplicationProtocol":"rhiza-managed-request-append-only/v1",
 		"EvidenceFormat":"rhiza-managed-request-append-only/v1",
-		"InitImage":"ghcr.io/mrchypark/rhiza-operator@sha256:811b7baefc09d3bcb925eddc803a0ae8cf1c1163d32be565563b559a35053961",
+		"InitImage":"ghcr.io/mrchypark/rhiza-operator@sha256:6337f37d00fa8b36769416214e2bc44890c302173d4f7432276551ba4b130d9c",
 		"ProfileSecretName":"ternal-profile","PeerPort":9090,
 		"Service":"ternal",
 		"WriterImage":"ghcr.io/mrchypark/ternal@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -67,6 +68,15 @@ func TestEmbeddedClusterRender(t *testing.T) {
 		t.Fatal("managed host lacks its expected ServiceAccount token for the trust anchor")
 	}
 	app := pod["containers"].([]map[string]any)[0]
+	hook, err := json.Marshal(app["lifecycle"])
+	if err != nil || string(hook) != `{"preStop":{"sleep":{"seconds":5}}}` {
+		t.Fatal("guarded application lifecycle differs from the TrustGuard contract")
+	}
+	for _, init := range pod["initContainers"].([]map[string]any) {
+		if _, ok := init["lifecycle"]; ok {
+			t.Fatal("unexpected lifecycle on managed initializer")
+		}
+	}
 	guards := 0
 	for _, entry := range app["env"].([]any) {
 		if env, ok := entry.(map[string]any); ok && env["name"] == operator.GenerationGuardEnv && env["value"] == operator.BeforeAckVersion {

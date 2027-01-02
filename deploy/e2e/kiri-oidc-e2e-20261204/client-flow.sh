@@ -46,8 +46,8 @@ for file in invalid-credentials-http-status invalid-credentials-marker bad-inter
 done
 : >"$evidence"
 record run_id kiri-oidc-e2e-20261204
-record review_head 2a8e0596ab3f899f8241b888053583854ed22886
-record api_binary_sha256 b9b072261d67948e59f13a4966e4fede8a1776afd78f118b1e5561f4daa82f00
+record review_head "${TERNAL_REVIEW_HEAD:-not-provided}"
+record api_binary_sha256 "${TERNAL_API_BINARY_SHA256:-not-provided}"
 record pod_uid "${POD_UID:-not-provided}"
 phase=service-readiness
 i=0
@@ -186,7 +186,15 @@ callback() {
 	callback_url="$redirect?code=$code&state=$callback_state"
 	callback_config=$scratch/$name.callback.curl
 	write_curl_url_config "$callback_config" "$callback_url"
-	status=$(curl --cacert "$ca" --silent --show-error --max-time 15 -b "$jar" -c "$jar" -D "$scratch/$name.callback.headers" -o /dev/null -w '%{http_code}' --config "$callback_config")
+	status=$(curl --cacert "$ca" --silent --show-error --max-time 15 -b "$jar" -c "$jar" -D "$scratch/$name.landing.headers" -o "$scratch/$name.landing.html" -w '%{http_code}' --config "$callback_config")
+	if [ "$status" != 200 ] || ! grep -Fq '<form method="post" action="/auth/callback">' "$scratch/$name.landing.html"; then
+		echo 'OIDC landing did not return a POST form' >&2
+		return 1
+	fi
+	if grep -Eiq '^set-cookie:' "$scratch/$name.landing.headers"; then echo 'OIDC landing modified cookies' >&2; return 1; fi
+	# Emulate the browser's same-origin form submit; keep the code off argv.
+	status=$(printf 'code=%s&state=%s' "$code" "$callback_state" |
+		curl --cacert "$ca" --silent --show-error --max-time 15 -b "$jar" -c "$jar" -D "$scratch/$name.callback.headers" -o /dev/null -w '%{http_code}' --data-binary @- "$redirect")
 	printf '%s' "$status"
 }
 
@@ -282,7 +290,7 @@ start_login admin
 provider_login admin /run/oidc-users/admin-username /run/oidc-users/admin-password
 [ -n "$code" ] && [ -n "$state" ] || { echo 'admin provider login did not return a callback' >&2; exit 1; }
 status=$(callback admin "$state")
-[ "$status" = 302 ] || { echo "admin callback returned HTTP $status, expected 302" >&2; exit 1; }
+[ "$status" = 303 ] || { echo "admin callback returned HTTP $status, expected 303" >&2; exit 1; }
 grep -Eiq '^set-cookie:[[:space:]]*ternal_session=.*;.*httponly' "$scratch/admin.callback.headers" || { echo 'admin session cookie lacks HttpOnly' >&2; exit 1; }
 grep -Eiq '^set-cookie:[[:space:]]*ternal_session=.*;.*secure' "$scratch/admin.callback.headers" || { echo 'admin session cookie lacks Secure' >&2; exit 1; }
 record admin_callback_http_status "$status"
@@ -304,7 +312,7 @@ start_login member
 provider_login member /run/oidc-users/member-username /run/oidc-users/member-password
 [ -n "$code" ] && [ -n "$state" ] || { echo 'member provider login did not return a callback' >&2; exit 1; }
 status=$(callback member "$state")
-[ "$status" = 302 ] || { echo "member callback returned HTTP $status, expected 302" >&2; exit 1; }
+[ "$status" = 303 ] || { echo "member callback returned HTTP $status, expected 303" >&2; exit 1; }
 grep -Eiq '^set-cookie:[[:space:]]*ternal_session=.*;.*httponly' "$scratch/member.callback.headers" || { echo 'member session cookie lacks HttpOnly' >&2; exit 1; }
 grep -Eiq '^set-cookie:[[:space:]]*ternal_session=.*;.*secure' "$scratch/member.callback.headers" || { echo 'member session cookie lacks Secure' >&2; exit 1; }
 record member_callback_http_status "$status"

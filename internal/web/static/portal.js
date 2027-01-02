@@ -19,7 +19,6 @@ document.addEventListener("htmx:after:swap", () => {
 
 let portalEvents = null;
 let portalEventsView = "";
-let refreshTimer = null;
 
 function currentPortalView() {
   const params = new URLSearchParams(window.location.search);
@@ -31,7 +30,7 @@ function connectPortalEvents() {
     return;
   }
   const view = currentPortalView();
-  if (portalEvents && portalEventsView === view) {
+  if (portalEvents && portalEventsView === view && portalEvents.readyState !== EventSource.CLOSED) {
     return;
   }
   if (portalEvents) {
@@ -40,18 +39,46 @@ function connectPortalEvents() {
   }
   portalEventsView = view;
   const source = new EventSource(`/events?view=${encodeURIComponent(view)}`);
-  source.addEventListener("update", () => {
+  let refreshTimer = null;
+  const queueRefresh = () => {
     if (refreshTimer) {
       return;
     }
     refreshTimer = window.setTimeout(() => {
       refreshTimer = null;
+      if (source !== portalEvents) {
+        return;
+      }
       const refreshBtn = document.querySelector(".portal-workspace-actions a[hx-get]");
       if (refreshBtn && typeof window.htmx !== "undefined" && typeof window.htmx.trigger === "function") {
         window.htmx.trigger(refreshBtn, "click");
       }
     }, 250);
+  };
+  // The stream carries wakeups, not replayable rows. Re-read the authenticated
+  // view after a reconnect, even if no new write follows the interruption.
+  let connected = false;
+  source.addEventListener("ready", () => {
+    if (connected) {
+      queueRefresh();
+    }
+    connected = true;
   });
+  source.addEventListener("error", () => {
+    // CONNECTING retries natively. A rejected reconnect (e.g. 401) closes
+    // permanently without another ready event. Re-check the authenticated
+    // fragment; it redirects expired sessions and a successful swap reopens
+    // the stream. Never loop on a stream that couldn't open in the first place.
+    if (source !== portalEvents || source.readyState !== EventSource.CLOSED) {
+      return;
+    }
+    if (connected) {
+      queueRefresh();
+    } else {
+      portalError("Live updates unavailable. Refresh the page to reconnect.");
+    }
+  });
+  source.addEventListener("update", queueRefresh);
   portalEvents = source;
 }
 

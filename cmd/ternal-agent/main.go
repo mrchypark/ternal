@@ -322,7 +322,7 @@ func syncAuthorizedKeysMode(ctx context.Context, cfg config, path string, wait b
 	if wait && current != nil && current.Generation >= 0 {
 		endpoint += "&wait=1&after_generation=" + strconv.FormatInt(current.Generation, 10)
 	}
-	response, err := request(ctx, cfg.APIURL, http.MethodGet, endpoint, nil, headers)
+	response, err := request(ctx, cfg.APIURL, http.MethodPost, endpoint, nil, headers)
 	if err != nil {
 		return err
 	}

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
+	"regexp"
 
 	"github.com/mrchypark/rhiza/pkg/operator"
 )
@@ -15,13 +17,19 @@ import (
 const uid = "pending-cluster-uid"
 
 type input struct {
-	CR     json.RawMessage
-	Secret struct {
-		Kind      string
-		Immutable bool
-		Metadata  struct{ Name, Namespace string }
-		Data      map[string][]byte
+	CR        json.RawMessage
+	Secret    profileSecret
+	Successor *profileSecret
+}
+
+type profileSecret struct {
+	Kind      string
+	Immutable bool
+	Metadata  struct {
+		Name, Namespace, UID, ResourceVersion string
+		DeletionTimestamp                     *string
 	}
+	Data map[string][]byte
 }
 
 type contract struct {
@@ -57,6 +65,30 @@ func derive(in input) (contract, bool) {
 		!p.HasGuardProfile() || p.GuardVersion() != operator.BeforeAckVersion || p.Service != ref.Name ||
 		p.Policy.AllowDataLoss || p.Storage.ObjStoreDurability != "before-ack" {
 		return contract{}, false
+	}
+	// Never calculate an operator plan. In the same-image first handoff the
+	// observed immutable successor must differ only by its assigned name
+	// and the exact approved typed template. Do not output either profile.
+	if target := in.Successor; target != nil {
+		m := target.Metadata
+		if target.Kind != "Secret" || !target.Immutable || len(target.Data) != 1 ||
+			m.Namespace != ref.Namespace || m.UID == "" || m.ResourceVersion == "" ||
+			m.UID == secret.Metadata.UID || secret.Metadata.UID == "" ||
+			m.DeletionTimestamp != nil || secret.Metadata.DeletionTimestamp != nil ||
+			!regexp.MustCompile("^rhiza-profile-[0-9a-f]{40}$").MatchString(m.Name) ||
+			p.CommittedPodTemplate != nil {
+			return contract{}, false
+		}
+		got, err := operator.DecodeV1Alpha2RuntimeProfile(bytes.NewReader(target.Data[key.Key]))
+		if err != nil || got.ProfileSecretName != m.Name || got.CommittedPodTemplate == nil {
+			return contract{}, false
+		}
+		actual, err := json.Marshal(got.CommittedPodTemplate)
+		approved, approveErr := json.Marshal(s.Workload.PodTemplate)
+		got.ProfileSecretName, got.CommittedPodTemplate = p.ProfileSecretName, nil
+		if err != nil || approveErr != nil || !bytes.Equal(actual, approved) || !reflect.DeepEqual(p, got) {
+			return contract{}, false
+		}
 	}
 	containers := s.Workload.PodTemplate.Spec.Containers
 	if len(containers) != 1 || p.WriterImage != containers[0].Image {

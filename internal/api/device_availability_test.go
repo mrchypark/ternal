@@ -47,7 +47,7 @@ func TestDeviceStoreUnavailableIsNotRevocation(t *testing.T) {
 	digest := strings.Repeat("0", 64)
 	for _, tc := range []struct{ name, method, path, body, payload string }{
 		{"heartbeat", http.MethodPost, "/agents/heartbeat", string(heartbeat), ""},
-		{"keys", http.MethodGet, "/agents/authorized-keys?ssh_user=ops", "", deviceauth.AuthorizedKeysPayload(device.SerialNumber, endpoint, fingerprint, now, "ops")},
+		{"keys", http.MethodPost, "/agents/authorized-keys?ssh_user=ops", "", deviceauth.AuthorizedKeysPayload(device.SerialNumber, endpoint, fingerprint, now, "ops")},
 		{"ack", http.MethodPost, "/agents/authorized-keys/ack", `{"ssh_user":"ops","generation":1,"sha256":"` + digest + `"}`, deviceauth.AuthorizedKeysAckPayload(device.SerialNumber, endpoint, fingerprint, now, "ops", 1, digest)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

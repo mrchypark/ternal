@@ -111,6 +111,9 @@ func TestSyncAuthorizedKeysRejectsRollbackAndEquivocation(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/agents/authorized-keys":
+					if r.Method != http.MethodPost {
+						t.Errorf("snapshot method = %s, want POST", r.Method)
+					}
 					w.Header().Set("X-Ternal-Authorized-Keys-Generation", strconv.FormatInt(test.generation, 10))
 					w.Header().Set("X-Ternal-Authorized-Keys-Sha256", digest(test.body))
 					_, _ = w.Write(test.body)
@@ -217,16 +220,18 @@ func TestSupervisorStopsTransportWhenDeviceIsRevoked(t *testing.T) {
 			heartbeats <- body.Status
 			w.WriteHeader(http.StatusServiceUnavailable)
 		case "/agents/authorized-keys":
-			for deadline := time.Now().Add(time.Second); ; {
+			// Deliver revocation only after the child has installed its trap.
+			// A transient 503 here would skip the revocation until the next
+			// heartbeat (an hour in this fixture).
+			for {
 				if _, err := os.Stat(ready); err == nil {
 					break
 				}
-				if time.Now().After(deadline) {
-					t.Error("pigeons did not install SIGINT trap before revocation")
-					w.WriteHeader(http.StatusServiceUnavailable)
+				select {
+				case <-r.Context().Done():
 					return
+				case <-time.After(time.Millisecond):
 				}
-				time.Sleep(time.Millisecond)
 			}
 			w.WriteHeader(http.StatusUnauthorized)
 		default:
@@ -257,7 +262,9 @@ func TestSupervisorStopsTransportWhenDeviceIsRevoked(t *testing.T) {
 		SSHUser: "ops", SSHPort: 22, HeartbeatEvery: time.Hour, RestartBackoff: time.Millisecond,
 		StatusFile: filepath.Join(dir, "status.json"), AuthorizedKeysPath: filepath.Join(dir, "authorized_keys"),
 	}
-	if err := supervise(context.Background(), cfg); !isUnauthorized(err) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if err := supervise(ctx, cfg); !isUnauthorized(err) {
 		t.Fatalf("supervisor did not stop on revocation: %v", err)
 	}
 	if first, second := <-heartbeats, <-heartbeats; first != "starting" || second != "healthy" {

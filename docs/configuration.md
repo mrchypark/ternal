@@ -407,6 +407,11 @@ qualified explicitly before this restriction is relaxed.
 
 ## Transport and agent
 
+The signed snapshot request uses `POST /agents/authorized-keys`, including
+long polls: publishing the snapshot can advance its generation. GET is not
+supported. Use the matching agent and API together. Installation still requires
+the separate signed `POST /agents/authorized-keys/ack`.
+
 | Variable | Purpose |
 | --- | --- |
 | `TERNAL_TRANSPORT_BIN` | Override the bundled or adjacent transport helper |

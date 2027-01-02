@@ -143,12 +143,19 @@ func TestSignedDeviceHeartbeatAndAuthorizedKeys(t *testing.T) {
 
 	keysTime := time.Now().Unix()
 	keysPayload := deviceauth.AuthorizedKeysPayload(device.SerialNumber, endpointID, fingerprint, keysTime, "ops")
-	keysReq := httptest.NewRequest(http.MethodGet, "/agents/authorized-keys?ssh_user=ops", nil)
+	keysReq := httptest.NewRequest(http.MethodPost, "/agents/authorized-keys?ssh_user=ops", nil)
 	keysReq.Header.Set("X-Ternal-Device-Serial", device.SerialNumber)
 	keysReq.Header.Set("X-Ternal-Device-Endpoint-Id", endpointID)
 	keysReq.Header.Set("X-Ternal-Device-Ssh-Host-Key-Fingerprint", fingerprint)
 	keysReq.Header.Set("X-Ternal-Device-Timestamp", strconv.FormatInt(keysTime, 10))
 	keysReq.Header.Set("X-Ternal-Device-Signature", deviceauth.Sign(private, keysPayload))
+	old := keysReq.Clone(ctx)
+	old.Method = http.MethodGet
+	rejected := httptest.NewRecorder()
+	router.ServeHTTP(rejected, old)
+	if rejected.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("snapshot GET status = %d, want 405", rejected.Code)
+	}
 	keysRes := httptest.NewRecorder()
 	router.ServeHTTP(keysRes, keysReq)
 	if keysRes.Code != http.StatusOK || !strings.HasPrefix(keysRes.Body.String(), "expiry-time=\"") || !strings.HasSuffix(keysRes.Body.String(), " "+key+"\n") {

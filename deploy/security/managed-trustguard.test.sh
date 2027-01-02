@@ -18,7 +18,7 @@ helm template ternal "$root/deploy/helm/ternal" --namespace fixture --show-only 
   --set operator.enabled=true,operator.guardOnly=true,operator.automaticRecovery=A,operator.runtimeProfileSecret=ternal-profile >"$tmp/helm"
 yq -o=json . "$tmp/helm" >"$tmp/cr"
 jq -n --arg image "$img" '{kind:"Secret",immutable:true,metadata:{name:"ternal-profile",namespace:"fixture"},data:{"runtime.json":({
-  InitImage:"ghcr.io/mrchypark/rhiza-operator@sha256:811b7baefc09d3bcb925eddc803a0ae8cf1c1163d32be565563b559a35053961",
+  InitImage:"ghcr.io/mrchypark/rhiza-operator@sha256:6337f37d00fa8b36769416214e2bc44890c302173d4f7432276551ba4b130d9c",
   ApplicationProtocol:"rhiza-managed-request-append-only/v1",EvidenceFormat:"rhiza-managed-request-append-only/v1",
   PeerPort:9090,ProfileSecretName:"ternal-profile",Service:"ternal",WriterImage:$image,
   Policy:{failureGraceSeconds:60,cooldownSeconds:600,maxRecoveriesPerDay:1},
@@ -29,6 +29,53 @@ render() {
     sh "$d/render-managed-trustguard.sh" "$tmp/base" "$tmp/cr" "$1" "${2-rhiza-operator}" kubernetes-admin
 }
 render "$tmp/profile" >"$tmp/out"
+jq -e '[.items[]|select(.kind=="ValidatingAdmissionPolicy" and .metadata.name=="ternal-managed-cluster-fixture")|
+    .spec.validations[0].expression|select((contains("rhiza-operator")|not) and
+        contains("!has(object.spec.podDisruptionBudget)"))]|length==1' "$tmp/out" >/dev/null
+jq '.metadata.uid="11111111-1111-1111-1111-111111111111" |
+    .status={applicationInit:{state:"Consumed"},authority:{pendingWrite:false}}' "$tmp/cr" >"$tmp/source"
+jq '{kind:"Service",apiVersion:"v1",metadata:{namespace:.metadata.namespace,name:.metadata.name,
+    uid:"22222222-2222-2222-2222-222222222222",annotations:{"rhiza.mrchypark.dev/embedded-guard-armed":("a"*64)}},
+    spec:{selector:{"rhiza.mrchypark.dev/cluster-uid":.metadata.uid,"rhiza.mrchypark.dev/generation":"0"}}}' "$tmp/source" >"$tmp/service"
+sh "$d/managed-live-filters.test.sh" "$tmp"
+recovery() {
+    jq -e --slurpfile source "$tmp/source" --slurpfile service "$1" -f "$d/managed-recovery-opt-in.jq" "$tmp/out"
+}
+for budget in '{"enabled":true}' '{"enabled":false}' null; do
+    jq --argjson budget "$budget" '.spec.podDisruptionBudget=$budget' "$tmp/cr" > "$tmp/budget-cr"
+    jq --argjson budget "$budget" '.spec.podDisruptionBudget=$budget' "$tmp/source" > "$tmp/budget-source"
+    if sh "$d/render-managed-trustguard.sh" "$tmp/base" "$tmp/budget-cr" "$tmp/profile" rhiza-operator kubernetes-admin >"$tmp/partial" 2>/dev/null || test -s "$tmp/partial"; then
+        echo "accepted unsupported podDisruptionBudget in initial CR" >&2
+        exit 1
+    fi
+    if jq -e --slurpfile source "$tmp/budget-source" --slurpfile service "$tmp/service" \
+        -f "$d/managed-recovery-opt-in.jq" "$tmp/out" >"$tmp/partial" 2>/dev/null || test -s "$tmp/partial"; then
+        echo "accepted unsupported podDisruptionBudget in recovery source" >&2
+        exit 1
+    fi
+done
+recovery "$tmp/service" | jq -e '.binding[-1].value=={name:"ternal",namespace:"fixture",parameterNotFoundAction:"Deny"} and
+    (.policy[-1].value|contains("system:serviceaccount:fixture:rhiza-operator") and
+     contains("!has(object.spec.podDisruptionBudget)") and
+     contains("11111111-1111-1111-1111-111111111111") and contains("22222222-2222-2222-2222-222222222222") and
+     contains("params.metadata.annotations[\u0027rhiza.mrchypark.dev/recovery-source\u0027] == \"11111111-1111-1111-1111-111111111111\"") and
+     contains("object.metadata.annotations[\u0027rhiza.mrchypark.dev/recovery-source\u0027].substring(0,40)"))' >/dev/null
+for change in '.spec.selector["rhiza.mrchypark.dev/cluster-uid"]=.metadata.uid' 'del(.metadata.annotations)' \
+              '.metadata.annotations["rhiza.mrchypark.dev/recovery-cutover"]="unexpected"'; do
+    jq "$change" "$tmp/service" >"$tmp/bad-service"
+    if recovery "$tmp/bad-service" >"$tmp/partial" 2>/dev/null || test -s "$tmp/partial"; then
+        echo "recovery opt-in accepted mismatched Service" >&2
+        exit 1
+    fi
+done
+jq -e '[
+    .items[] | select(.kind=="ValidatingAdmissionPolicy" and (.metadata.name | startswith("ternal-trustguard-api-"))) |
+    .spec.validations as $v |
+    ([$v[] | select(.message=="managed trustguard: invalid official initializer") |
+      .expression | select(contains("!has(c.lifecycle)"))] | length)==1 and
+    ([$v[] | select(.message=="managed trustguard: invalid managed application") |
+      .expression | select(contains("has(c.lifecycle) && !has(c.lifecycle.postStart) && !has(c.lifecycle.stopSignal) && has(c.lifecycle.preStop) && !has(c.lifecycle.preStop.exec) && !has(c.lifecycle.preStop.httpGet) && !has(c.lifecycle.preStop.tcpSocket) && has(c.lifecycle.preStop.sleep) && c.lifecycle.preStop.sleep.seconds == 5 && !has(c.envFrom)"))] | length)==1
+  ] == [true,true]' "$tmp/out" >/dev/null
 jq -e '([.items[] | select(.kind=="ValidatingAdmissionPolicy" and (.metadata.name | startswith("ternal-trustguard-api-"))) |
     .spec.validations | map(.expression) | join(" ") |
     select(contains("rhiza-prepare-identity") and contains("rhiza-await-bootstrap-plan") and
