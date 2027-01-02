@@ -20,7 +20,7 @@ printf '%s\n' "$out" | jq -e --argjson inputList "$fixture" '
     (["deployments","replicasets","statefulsets","daemonsets","pods","pods/ephemeralcontainers","deployments/scale","replicasets/scale","rhizaclusters/scale"]|sort)) and
   (["system:serviceaccount:kube-system:deployment-controller",
     "system:serviceaccount:kube-system:replicaset-controller","o.kind == \u0027Deployment\u0027",
-    "o.kind == \u0027ReplicaSet\u0027","rhiza-operator@sha256:0925789631914b6eb31e2230c8fc27026bf34d0bdf28edaa0385de3811c687db",
+    "o.kind == \u0027ReplicaSet\u0027","rhiza-operator@sha256:15874a016edd02688ff944788b2be1c42adc9a8e1676cb7d340e3eee07774edc",
     "!has(c.command)", "!has(c.envFrom)", "request.name == \"ternal\"", "request.resource.group",
     "request.userInfo.username == \"fixture-admin\"", "object.spec.replicas in [3, 5]"] |
     all(.[]; . as $needle | $all | contains($needle)))
