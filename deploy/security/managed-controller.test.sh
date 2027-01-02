@@ -46,6 +46,19 @@ scale_patch() {
   printf '%s\n' "$out" | jq -e --argjson source "$source_cr" --argjson writer "$1" -f "$d/managed-scale-opt-in.jq"
 }
 patch=$(scale_patch "$writer")
+# The /scale subresource cannot change the budget. Reject malformed source
+# specs before authorizing it, and keep the same constraints for explicit true.
+original_cr=$source_cr
+source_cr=$(printf '%s\n' "$original_cr" | jq '.[0].spec.podDisruptionBudget={enabled:true}')
+test "$(scale_patch "$writer")" = "$patch"
+for budget in null '{"enabled":false}' '{"enabled":true,"other":1}'; do
+  source_cr=$(printf '%s\n' "$original_cr" | jq --argjson b "$budget" '.[0].spec.podDisruptionBudget=$b')
+  if scale_patch "$writer" >/dev/null 2>&1; then
+    echo "invalid scale source budget accepted" >&2
+    exit 1
+  fi
+done
+source_cr=$original_cr
 printf '%s\n' "$patch" | jq -e '
   .[1].value as $base | .[2].value as $new |
   length==3 and .[0]=={op:"test",path:"/metadata/name",value:"ternal-managed-fixed-scale-fixture"} and

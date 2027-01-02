@@ -84,6 +84,10 @@ def scope($id;$ns;$group;$version;$resource;$operations;$expr):
   {apiVersion:"admissionregistration.k8s.io/v1",kind:"ValidatingAdmissionPolicyBinding",metadata:{name:($id+"-binding")},spec:{policyName:$id,validationActions:["Deny"]}};
 check(($base|length)==1;"one base required")
 | . as $sdk | .cr as $c | $c.metadata.namespace as $ns
+| (if ($c.spec|has("podDisruptionBudget")|not) then "!has(object.spec.podDisruptionBudget)"
+   elif $c.spec.podDisruptionBudget=={enabled:true} then
+     "has(object.spec.podDisruptionBudget) && has(object.spec.podDisruptionBudget.enabled) && object.spec.podDisruptionBudget.enabled == true"
+   else error("invalid managed podDisruptionBudget") end) as $budget
 | $c.spec.workload.podTemplate.spec.containers[0] as $app
 | check($c.apiVersion=="rhiza.mrchypark.dev/v1alpha2" and $c.kind=="RhizaCluster" and $c.spec.replicas==3 and $c.spec.genesisIntent=="Create" and ($c.metadata.name|startswith("rhiza-dr-")|not) and ($c.spec.workload.podTemplate.spec.containers|length)==1 and $app.name=="ternal-api" and ($app.image|test("^ghcr.io/mrchypark/ternal@sha256:[a-f0-9]{64}$")) and ($app.env|any(.name=="TERNAL_GUARD_SERVICE" and .value==$c.metadata.name)) and ($app.env|any(.name=="TERNAL_DATA_LOCAL" and .value=="1")|not) and (($c.spec.workload.podTemplate.spec.volumes // [])|length)<=1;"expected guarded Ternal cluster")
 | check(($sdk.init|length)==2 and ($sdk.target|length)==2 and $sdk.uidEnv.value==$sdk.uid and
@@ -114,7 +118,7 @@ check(($base|length)==1;"one base required")
        # Bootstrap allows only the source. Bind live Service evidence and
        # the initial UID before permitting any GuardOnly recovery target.
        "request.operation == 'CREATE' && object.spec.logicalID == \($c.spec.logicalID|tojson) && object.spec.runtimeProfileRef.name == \($sdk.profile|tojson) && object.spec.runtimeProfileRef.key == 'runtime.json' && object.spec.applicationProtocol == 'rhiza-managed-request-append-only/v1' && object.spec.genesisIntent == 'Create' && !has(object.spec.persistentVolume) && " +
-       "!has(object.spec.podDisruptionBudget)" +
+       $budget +
        (if $live then " && object.metadata.annotations['rhiza.mrchypark.dev/upgrade-strategy'] == 'LiveBlueGreen'"
         else " && (!has(object.metadata.annotations) || !('rhiza.mrchypark.dev/upgrade-strategy' in object.metadata.annotations))" end) +
        " && object.spec.replicas == 3 && request.name == \($c.metadata.name|tojson) && request.userInfo.username == \($installer|tojson) && object.spec.automaticRecovery == \($c.spec.automaticRecovery|tojson)")

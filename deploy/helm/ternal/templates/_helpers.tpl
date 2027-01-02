@@ -248,7 +248,9 @@
 {{- fail "operator.enabled requires data.mode=ha" -}}
 {{- end -}}
 {{- if hasKey $operator "podDisruptionBudget" -}}
-{{- fail "operator.podDisruptionBudget is unsupported by the embedded Rhiza Core SDK v0.57.1; omit the field to retain the Operator's default writer PDB" -}}
+{{- if or (not $operatorEnabled) (not (deepEqual $operator.podDisruptionBudget (dict "enabled" true))) -}}
+{{- fail "operator.podDisruptionBudget requires managed HA and exactly enabled: true" -}}
+{{- end -}}
 {{- end -}}
 {{- if or (not (kindIs "bool" $operator.guardOnly)) (not (has $operator.automaticRecovery (list "OFF" "A" "B"))) -}}
 {{- fail "operator.guardOnly must be boolean and operator.automaticRecovery must be OFF, A or B" -}}

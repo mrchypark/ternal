@@ -4,6 +4,7 @@ $source[0] as $s | $green[0] as $g | $profile[0] as $p
 | ($s.spec.runtimeProfileRef.name) as $blue
 | ($p.metadata.name) as $secret
 | select($g.metadata.namespace==$s.metadata.namespace and
+   ($s.spec| (has("podDisruptionBudget")|not) or .podDisruptionBudget=={enabled:true}) and
    $g.metadata.name==($secret|sub("^rhiza-profile-";"rhiza-dr-")) and
    ($secret|test("^rhiza-profile-[a-f0-9]{40}$")) and
    $g.spec==($s.spec|.runtimeProfileRef.name=$secret) and

@@ -23,6 +23,7 @@ if [ "${0##*/}" = kubectl ]; then
 fi
 d=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 base=${1:?managed-trustguard fixture} live=${2:?managed-live-filters fixture}
+budget=${3:?expected budget guard}
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cp "$0" "$T/kubectl"
@@ -48,7 +49,7 @@ check() {
     rm -f "$T/read"
     if sh "$d/authorize-managed-live.sh" target fixture "$T" >"$T/out" 2>"$T/err"; then
         [ "$1" = pass ] || exit 1
-        jq -e '.[0].value=="21" and (.[1].value|contains("rhiza-profile-"))' "$T/out" >/dev/null
+        jq -e --arg gate "$budget" '.[0].value=="21" and (.[1].value|contains("rhiza-profile-") and contains(" && "+$gate+" && "))' "$T/out" >/dev/null
     else
         [ "$1" = fail ] && [ ! -s "$T/out" ] || { cat "$T/err" >&2; exit 1; }
     fi
@@ -97,6 +98,10 @@ workload() {
     fi
 }
 workload pass
+cp "$T/green" "$T/original-green"
+jq '.spec |= if has("podDisruptionBudget") then del(.podDisruptionBudget) else .podDisruptionBudget={enabled:true} end' "$T/original-green" >"$T/green"
+workload fail
+mv "$T/original-green" "$T/green"
 for kind in pods workloads; do
     name=$(jq -er .metadata.name "$T/$kind")
     mv "$T/$name-binding" "$T/original-binding"

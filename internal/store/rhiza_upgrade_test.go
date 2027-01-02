@@ -18,8 +18,8 @@ type restoreFixture struct {
 	Version          int64
 }
 
-// Seed and verify are separate processes from the same v0.57.1 build.
-// Earlier WALs and archives cannot be reused with the new binary format.
+// Seed and verify are separate processes from the same v0.57.2 build.
+// Ternal qualifies fresh storage only, not reuse of earlier WALs or archives.
 func TestRhizaRestoreFixture(t *testing.T) {
 	phase := os.Getenv("TERNAL_RESTORE_PHASE")
 	if phase == "" {
@@ -29,7 +29,7 @@ func TestRhizaRestoreFixture(t *testing.T) {
 		t.Fatal("unknown restore fixture phase")
 	}
 	wantVersion := os.Getenv("TERNAL_RESTORE_EXPECTED_VERSION")
-	if wantVersion != "v0.57.1" {
+	if wantVersion != "v0.57.2" {
 		t.Fatal("fixture requires an exact supported dependency version")
 	}
 	build, ok := debug.ReadBuildInfo()

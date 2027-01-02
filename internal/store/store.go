@@ -2589,7 +2589,7 @@ func (s *Store) ObjectStoreStats() (rhiza.ObjectStoreStats, bool) {
 	return eng.ObjectStoreStats()
 }
 
-// WatchTables subscribes to zero-consensus table-scoped commit wakeups from Rhiza v0.57.1.
+// WatchTables subscribes to zero-consensus table-scoped commit wakeups from Rhiza v0.57.2.
 func (s *Store) WatchTables(tables ...string) (<-chan uint64, func(), error) {
 	eng, ok := s.eventEngine()
 	if !ok {
