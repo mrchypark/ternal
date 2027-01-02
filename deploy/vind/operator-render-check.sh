@@ -46,7 +46,7 @@ managed() {
 		--set-string image.digest=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef "$@"
 }
 managed >"$tmp/operator.yaml"
-# The embedded Core SDK cannot decode an explicit budget. Leave it to Rhiza.
+# Rhiza owns the writer PDB, whether implicit or explicitly enabled.
 managed_default() {
 	yq -o=json '.' "$1" | jq -se '
 	  ([.[]|select(.kind=="PodDisruptionBudget")]|length==0) and
@@ -58,17 +58,20 @@ reject_budget() {
 		echo "accepted unsupported PDB override: $*" >&2
 		exit 1
 	fi
-	grep -F 'operator.podDisruptionBudget is unsupported by the embedded Rhiza Core SDK' "$tmp/bad-budget.log" >/dev/null
+	grep -F 'operator.podDisruptionBudget requires managed HA and exactly enabled: true' "$tmp/bad-budget.log" >/dev/null
 }
 for guard in true false; do
-	for enabled in true false; do
-		reject_budget managed --set operator.guardOnly="$guard",operator.podDisruptionBudget.enabled="$enabled"
-	done
+	managed --set operator.guardOnly="$guard",operator.podDisruptionBudget.enabled=true >"$tmp/explicit.yaml"
+	yq -o=json '.' "$tmp/explicit.yaml" | jq -se '
+	  ([.[]|select(.kind=="PodDisruptionBudget")]|length==0) and
+	  ([.[]|select(.kind=="RhizaCluster")|.spec.podDisruptionBudget] == [{"enabled":true}])' >/dev/null
+	reject_budget managed --set operator.guardOnly="$guard",operator.podDisruptionBudget.enabled=false
 done
 for invalid in 'null' 'false' '{}' '{"enabled":"false"}' '{"enabled":0}' '{"enabled":null}' '{"enabled":true,"other":false}'; do
 	reject_budget managed --set-json "operator.podDisruptionBudget=$invalid"
 done
 reject_budget ha --set operator.podDisruptionBudget.enabled=false
+reject_budget ha --set operator.podDisruptionBudget.enabled=true
 managed --set transport.managedRelay.enabled=true,transport.managedRelay.access.enabled=true,transport.managedRelay.pdb.enabled=true >"$tmp/relay.yaml"
 yq -o=json '.' "$tmp/relay.yaml" | jq -se '
   [.[]|select(.kind=="PodDisruptionBudget")|.spec.selector] ==

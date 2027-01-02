@@ -41,7 +41,23 @@ sh "$d/managed-live-filters.test.sh" "$tmp"
 recovery() {
     jq -e --slurpfile source "$tmp/source" --slurpfile service "$1" -f "$d/managed-recovery-opt-in.jq" "$tmp/out"
 }
-for budget in '{"enabled":true}' '{"enabled":false}' null; do
+budget_gate='has(object.spec.podDisruptionBudget) && has(object.spec.podDisruptionBudget.enabled) && object.spec.podDisruptionBudget.enabled == true'
+jq '.spec.podDisruptionBudget={enabled:true}' "$tmp/cr" >"$tmp/explicit"
+jq '.spec.podDisruptionBudget={enabled:true}' "$tmp/source" >"$tmp/explicit-source"
+sh "$d/render-managed-trustguard.sh" "$tmp/base" "$tmp/explicit" "$tmp/profile" rhiza-operator kubernetes-admin >"$tmp/explicit-out"
+jq -e --slurpfile source "$tmp/explicit-source" --slurpfile service "$tmp/service" \
+    -f "$d/managed-recovery-opt-in.jq" "$tmp/explicit-out" >"$tmp/explicit-recovery"
+jq -e --arg gate "$budget_gate" 'all(.policy[1].value.validations[0].expression,.policy[-1].value;
+    contains(" && "+$gate+" && ") and (contains("!has(object.spec.podDisruptionBudget)")|not))' "$tmp/explicit-recovery" >/dev/null
+sh "$d/managed-live-filters.test.sh" "$tmp" "$budget_gate"
+for pair in "source explicit-out" "explicit-source out"; do
+    if jq -e --slurpfile source "$tmp/${pair% *}" --slurpfile service "$tmp/service" \
+        -f "$d/managed-recovery-opt-in.jq" "$tmp/${pair#* }" >"$tmp/partial" 2>/dev/null || test -s "$tmp/partial"; then
+        echo "accepted drift from approved podDisruptionBudget" >&2
+        exit 1
+    fi
+done
+for budget in '{"enabled":false}' null '{}' true '[]' '{"enabled":"true"}' '{"enabled":true,"other":true}'; do
     jq --argjson budget "$budget" '.spec.podDisruptionBudget=$budget' "$tmp/cr" > "$tmp/budget-cr"
     jq --argjson budget "$budget" '.spec.podDisruptionBudget=$budget' "$tmp/source" > "$tmp/budget-source"
     if sh "$d/render-managed-trustguard.sh" "$tmp/base" "$tmp/budget-cr" "$tmp/profile" rhiza-operator kubernetes-admin >"$tmp/partial" 2>/dev/null || test -s "$tmp/partial"; then

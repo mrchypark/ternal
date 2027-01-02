@@ -2,7 +2,7 @@
 
 ## Supported runtime
 
-Ternal uses Rhiza v0.57.1 and Go 1.27.5. The application opens Rhiza in
+Ternal uses Rhiza v0.57.2 and Go 1.27.5. The application opens Rhiza in
 process via `managedruntime.OpenAppFromEnvironment`. The chart selects
 direct startup for one voter, or `data.mode=ha` for three voters. In HA,
 `operator.enabled=true` selects the official managed Deployment and
@@ -23,13 +23,13 @@ before another step. Never overlap scaling and recovery. A new Pod alone is not 
 Ternal does not provide an in-place upgrade, mixed-version quorum, automatic
 archive adoption, or downgrade path. Preserve the existing DataDir, archive,
 and identity; use a new greenfield namespace for a new installation.
-For [v0.57.1](https://github.com/mrchypark/rhiza/releases/tag/v0.57.1)
+For [v0.57.2](https://github.com/mrchypark/rhiza/releases/tag/v0.57.2)
 Ternal requires a fresh Local directory or new cluster and unused archive prefix.
 No rolling upgrade or physical restore of previous-release data is supported.
-Ternal qualifies only fresh v0.57.1 state and does not reuse v0.57.0 or earlier
+Ternal qualifies only fresh v0.57.2 state and does not reuse v0.57.1 or earlier
 WALs, materializations, checkpoints, archives, or Local backup archives. Mixed
-v0.57.0/v0.57.1 peers are unsupported; use the previous release for any
-logical export. Rhiza v0.57.1's optional archive compression and inline archive
+v0.57.1/v0.57.2 peers are unsupported; use the previous release for any
+logical export. Rhiza v0.57.2's optional archive compression and inline archive
 tails remain disabled for Ternal; older readers cannot open those formats.
 
 Direct Rhiza SQL uses policy 7. Managed SQL uses policy 9 and the
@@ -41,7 +41,7 @@ verified old runtime, then import it into a fresh cluster if migration is
 required.
 
 SQL policy 7 is not a native catalog version. Ternal's ordinary SQL-only SDK
-path also opens the LatticeDB backing catalog. Rhiza v0.57.1 uses LatticeDB Go
+path also opens the LatticeDB backing catalog. Rhiza v0.57.2 uses LatticeDB Go
 v0.19.0. Its new native catalogs are rejected by the upstream v0.16.1 runtime.
 This does not establish SQL-row corruption or the exact rewrite point
 of an existing Ternal DataDir. Qualification must use a fresh DataDir and new
@@ -96,7 +96,7 @@ host account for another application.
 
 ### Authority boundary before enabling managed admission
 
-The [official host template](https://github.com/mrchypark/rhiza/blob/v0.57.1/pkg/operator/bootstrap_members_v1alpha2.go)
+The [official host template](https://github.com/mrchypark/rhiza/blob/v0.57.2/pkg/operator/bootstrap_members_v1alpha2.go)
 sets `automountServiceAccountToken: true` for the **Pod**, not only for
 `ternal-api`. The two initializers run under that same principal. Adding
 the Role above grants both initializers the same anchor write authority as
@@ -160,7 +160,7 @@ an isolated single-node lab:
 three co-located voters do not exercise physical host loss.
 
 Create an immutable Secret named `ternal-profile` with a single
-`runtime.json` key following the [guarded embedded contract](https://github.com/mrchypark/rhiza/blob/v0.57.1/docs/guarded-before-ack-recovery.md).
+`runtime.json` key following the [guarded embedded contract](https://github.com/mrchypark/rhiza/blob/v0.57.2/docs/guarded-before-ack-recovery.md).
 Use these non-secret fields plus the matching private storage parameters:
 
 ```json
@@ -258,7 +258,7 @@ For a planned LiveBlueGreen change, leave the Service's `-handoff`
 ConfigMap absent (HTTP 404, not forbidden). The
 [Operator](https://github.com/mrchypark/rhiza/blob/operator/v0.1.13/pkg/operator/guard_live.go)
 then uses the embedded
-[Core middleware](https://github.com/mrchypark/rhiza/blob/v0.57.1/pkg/managedruntime/live_handoff.go)
+[Core middleware](https://github.com/mrchypark/rhiza/blob/v0.57.2/pkg/managedruntime/live_handoff.go)
 on the application listener. No standalone gateway or duplicate traffic
 controller is required. Middleware installation by itself does not authorize
 a target generation, change admission policy or prove activation.
@@ -402,18 +402,16 @@ Helm does not upgrade existing CRDs. Do not mutate shared schemas for tests.
 Use the matching chart CRD and Role (including `delete` on
 `policy/poddisruptionbudgets`). Keep the default writer PDB enabled:
 on a fresh NoPVC install it is owned by the generation's Deployment and
-allows one unavailable Pod. **Omit `spec.podDisruptionBudget` entirely.**
-Although the v0.1.13 CRD accepts this field, Ternal's Core v0.57.1
-strict decoder rejects it even with `enabled: true`. An isolated run
-with `enabled: false` put the application in a crash loop with
-`unknown field "podDisruptionBudget"`. Filtering the field in the
-admission renderer would not change what the application reads from
-Kubernetes. Initial and recovery admission therefore require its absence;
-the Operator default applies. PDB opt-out is not supported.
+allows one unavailable Pod. Omit `operator.podDisruptionBudget` in Helm
+to use the Operator default, or set `operator.podDisruptionBudget.enabled=true`.
+Core v0.57.2's bootstrap probe ignores Operator-only fields. The full SDK
+decoder used for admission understands the PDB field. TrustGuard binds the initial
+choice (omitted or explicitly enabled) through recovery and LiveBlueGreen.
+Ternal does not allow disabling the writer PDB or create a second one.
 
 1. Prepare a private runtime profile Secret in that namespace following the
-   [Operator guide](https://github.com/mrchypark/rhiza/blob/v0.57.1/docs/operator-guide-ko.md).
-   Its `runtime.json` must use the flattened v0.57.1 schema, the matching protocol
+   [Operator guide](https://github.com/mrchypark/rhiza/blob/v0.57.2/docs/operator-guide-ko.md).
+   Its `runtime.json` must use the flattened v0.57.2 schema, the matching protocol
    and evidence format, an isolated archive with before-ack durability, and
    the correct profile Secret name. Keep credentials out of chart values.
 2. Configure a fresh Ternal release with `data.mode=ha`, `operator.enabled=true`
@@ -430,7 +428,7 @@ the Operator default applies. PDB opt-out is not supported.
    write and read through the Service. A rendered CR, a ready controller
    or successful profile creation is not evidence of application readiness.
 
-Outside GuardOnly the official [embedded runtime](https://github.com/mrchypark/rhiza/blob/v0.57.1/docs/embedded-operator.md)
+Outside GuardOnly the official [embedded runtime](https://github.com/mrchypark/rhiza/blob/v0.57.2/docs/embedded-operator.md)
 owns bootstrap, membership and learner repair. A managed Pod loss with quorum
 should be validated by checking the replacement's new identity, completed
 catch-up and promotion, then reading prior writes and committing new ones.

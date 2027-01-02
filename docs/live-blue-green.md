@@ -1,6 +1,6 @@
 # Review one managed LiveBlueGreen handoff
 
-Only for a fresh, dedicated GuardOnly installation (Core v0.57.1,
+Only for a fresh, dedicated GuardOnly installation (Core v0.57.2,
 Operator v0.1.13, three voters, BeforeAck, automatic recovery A). Enable
 `operator.liveBlueGreen` before bootstrap. This procedure changes only the
 first Pod-template revision annotation, **not** the writer image, app

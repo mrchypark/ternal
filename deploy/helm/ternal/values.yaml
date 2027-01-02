@@ -72,11 +72,11 @@ data:
 # This switch creates a new embedded RhizaCluster, never a second controller.
 operator:
   enabled: false
-  # The Operator creates the writer PDB by default. Do not set podDisruptionBudget:
-  # the embedded Rhiza Core SDK v0.57.1 rejects this CR field even when enabled.
-  # External Secret, key runtime.json, flattened v0.57.1 profile, before-ack.
+  # The Operator creates the writer PDB by default. The only explicit setting is:
+  # podDisruptionBudget: {enabled: true}
+  # External Secret, key runtime.json, flattened v0.57.2 profile, before-ack.
   runtimeProfileSecret: ""
-  # New isolated deployment only. Requires an immutable flattened v0.57.1 profile,
+  # New isolated deployment only. Requires an immutable flattened v0.57.2 profile,
   # additional RBAC and an independent Service created after initial readiness.
   guardOnly: false
   # Greenfield, first revision only. Requires a separately approved target

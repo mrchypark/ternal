@@ -21,7 +21,12 @@ $source[0] as $s | $service[0] as $v
    "!('rhiza.mrchypark.dev/quorum-lost-since' in params.metadata.annotations) && " +
    "!('rhiza.mrchypark.dev/recovery-cutover' in params.metadata.annotations) && " +
    "!('rhiza.mrchypark.dev/recovery-source' in params.metadata.annotations)") as $healthy
-| (["adoptClusterID","anchorID","automatic","bootstrap","clusterDomain","container","httpPort","partitionReaders","peerPort","persistentVolume","podDisruptionBudget","policy","seedSource","statefulSet","voterPods"] |
+| (if ($s.spec|has("podDisruptionBudget")|not) then "!has(object.spec.podDisruptionBudget)"
+   elif $s.spec.podDisruptionBudget=={enabled:true} then
+     "has(object.spec.podDisruptionBudget) && has(object.spec.podDisruptionBudget.enabled) && object.spec.podDisruptionBudget.enabled == true"
+   else error("invalid managed podDisruptionBudget") end) as $budget
+| check($patch.policy[1].value.validations[0].expression|contains(" && "+$budget+" && "))
+| (["adoptClusterID","anchorID","automatic","bootstrap","clusterDomain","container","httpPort","partitionReaders","peerPort","persistentVolume","policy","seedSource","statefulSet","voterPods"] |
    map("!has(object.spec."+.+")")|join(" && ")) as $absent
 | (["logicalID","applicationProtocol","automaticRecovery","deletionPolicy","failureGraceSeconds","genesisIntent","provisionalRetentionSeconds","replicas"] |
    map(. as $field | if ($s.spec|has($field)) then "object.spec."+.+ " == "+($s.spec[$field]|tojson) else "!has(object.spec."+.+")" end)|join(" && ")) as $fixed
@@ -32,9 +37,9 @@ $source[0] as $s | $service[0] as $v
     "object.spec.workload.podTemplate.spec == oldObject.spec.workload.podTemplate.spec && " +
     "object.spec.workload.podTemplate.metadata.labels == oldObject.spec.workload.podTemplate.metadata.labels && " +
     "object.spec.workload.podTemplate.metadata.annotations == {'ternal.dev/revision':\($revision|tojson)} && " +
-    $fixed+" && "+$absent+" && " +
+    $fixed+" && "+$absent+" && "+$budget+" && " +
     "object.spec.runtimeProfileRef == oldObject.spec.runtimeProfileRef && !has(object.spec.persistentVolume)")
 | .revision = [{op:"test",path:"/metadata/uid",value:$s.metadata.uid},
     {op:"test",path:"/metadata/generation",value:1},{op:"test",path:"/spec",value:$s.spec},
     {op:"add",path:"/spec/workload/podTemplate/metadata/annotations",value:{($a):$revision}}]
-| .healthy=$healthy | .fixed=($fixed+" && "+$absent)
+| .healthy=$healthy | .fixed=($fixed+" && "+$absent+" && "+$budget)

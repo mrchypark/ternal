@@ -56,18 +56,21 @@ observe() {
          .metadata.labels["rhiza.mrchypark.dev/cluster-uid"]==$uid or
          .spec.selector.matchLabels["rhiza.mrchypark.dev/cluster-uid"]==$uid or
          any(.metadata.ownerReferences[]?; .uid==$w.metadata.uid or .uid==$uid)))]
-    | select($c.spec.podDisruptionBudget==null) | one
+    | select($c.spec | type=="object" and
+        ((has("podDisruptionBudget")|not) or .podDisruptionBudget=={enabled:true})) | one
     | select(live_object and .apiVersion=="policy/v1" and .metadata.name==$name and
         (.metadata.uid|strings|length>0) and .metadata.labels==$labels and
         .metadata.ownerReferences==[{apiVersion:"apps/v1",kind:"Deployment",name:$dep,uid:$w.metadata.uid,controller:true}] and
         .spec.selector=={matchLabels:$labels} and .spec.maxUnavailable==1 and
         (.spec|has("minAvailable")|not))
-    | $id+{pdbUID:.metadata.uid}'
+    | $id+{pdbUID:.metadata.uid,
+        pdbForm:(if ($c.spec|has("podDisruptionBudget")) then "explicit" else "omitted" end)}'
 }
 
 snapshot() {
   jq -sce --arg context "$context" --arg ns "$ns" '
     select(length==1) | .[0] | select(.context==$context and .namespace==$ns and .pdb==(.deployment+"-pdb") and
+      (.pdbForm=="omitted" or .pdbForm=="explicit") and
       all(.cluster,.uid,.deployment,.deploymentUID,.pdb,.pdbUID; type=="string" and length>0))' "$1"
 }
 
@@ -87,7 +90,10 @@ if [ "$mode" = retired ] || [ "$mode" = retiring ]; then
     | ($sources|length)==1 and $c.apiVersion=="rhiza.mrchypark.dev/v1alpha2" and
     $c.metadata.namespace==$old.namespace and $c.metadata.name==$old.cluster and
     $c.status.genesis.deploymentUID==$old.deploymentUID and
-    $c.spec.podDisruptionBudget==null and
+    $old.pdbForm==$new.pdbForm and
+    ($c.spec | type=="object" and
+      (if $old.pdbForm=="explicit" then .podDisruptionBudget=={enabled:true}
+       else has("podDisruptionBudget")|not end)) and
     $c.metadata.deletionTimestamp==null and $r.successorUID==$new.uid and
     ($r.retiredAt|instant)>0 and $old.deploymentUID!=$new.deploymentUID and
     $old.uid!=$new.uid and $old.pdbUID!=$new.pdbUID and $old.pdb!=$new.pdb and

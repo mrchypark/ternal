@@ -104,4 +104,38 @@ check 1 retired "$d/target" "$d/target"
 jq '.pdb="unrelated"' "$d/source" >"$d/bad"
 check 1 retired "$d/bad" "$d/target"
 check 1 retired "$d/missing" "$d/target"
+for bad in null false '{}' '{"enabled":false}' '{"enabled":"true"}' '{"enabled":true,"extra":0}'; do
+  jq --argjson b "$bad" '.items[0].spec.podDisruptionBudget=$b' "$d/old" >"$d/live"
+  check 1 present source "$old"
+done
+# Capture both forms from real observations, never synthesize approval snapshots.
+for side in source target; do
+  case $side in source) input=old uid=$old;; target) input=new uid=$new;; esac
+  jq '.items[0].spec.podDisruptionBudget={enabled:true}' "$d/$input" >"$d/live"
+  check 0 present "$side" "$uid"
+  cp "$d/out" "$d/$side-explicit"
+  check 0 retained "$d/$side-explicit"
+  check 1 retained "$d/$side"
+  cp "$d/$input" "$d/live"
+  check 1 retained "$d/$side-explicit"
+  jq 'del(.pdbForm)' "$d/$side" >"$d/no-form"
+  check 1 retained "$d/no-form"
+done
+for mode in retiring retired; do
+  case $mode in retiring) input=retention index=3;; retired) input=retired index=1;; esac
+  jq '(.items[]|select(.kind=="RhizaCluster").spec.podDisruptionBudget)={enabled:true}' "$d/$input" >"$d/all-explicit"
+  cp "$d/all-explicit" "$d/live"
+  check 0 "$mode" "$d/source-explicit" "$d/target-explicit"
+  for i in 0 "$index"; do
+    jq --argjson i "$i" '.items[$i].spec.podDisruptionBudget={enabled:true}' "$d/$input" >"$d/live"
+    check 1 "$mode" "$d/source" "$d/target"
+    check 1 "$mode" "$d/source-explicit" "$d/target-explicit"
+    # Reject cross-generation drift even when each live CR matches its own snapshot.
+    if [ "$i" = 0 ]; then
+      check 1 "$mode" "$d/source-explicit" "$d/target"
+    else
+      check 1 "$mode" "$d/source" "$d/target-explicit"
+    fi
+  done
+done
 echo "managed PDB owner, retention and GC fixtures passed"

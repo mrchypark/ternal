@@ -8,6 +8,7 @@ require(($source|length)==1 and ($writer|length)==1)
 | require($s.apiVersion=="rhiza.mrchypark.dev/v1alpha2" and $s.kind=="RhizaCluster" and
     ($s.metadata.uid|uid) and $s.metadata.deletionTimestamp==null and
     $s.spec.replicas==3 and $s.status.applicationInit.state=="Consumed" and
+    ($s.spec| (has("podDisruptionBudget")|not) or .podDisruptionBudget=={enabled:true}) and
     $s.status.bootstrapPlan.reconfiguration==true and $s.spec.persistentVolume==null and
     $w.apiVersion=="apps/v1" and $w.kind=="Deployment" and $w.metadata.namespace==$ns and
     ($w.metadata.name|test("^rhiza-[0-9a-f]{20}-g0$")) and $w.metadata.deletionTimestamp==null and
