@@ -8,8 +8,7 @@ trap 'rm -rf "$d"' EXIT
 old=11111111-1111-1111-1111-111111111111
 new=22222222-2222-2222-2222-222222222222
 resource() {
-  sum=$(printf '%s' "$2" | shasum -a 256)
-  jq -n --arg cr "$1" --arg uid "$2" --arg pdb "$(printf 'rhiza-%.20s-g0-pdb' "$sum")" '
+  jq -n --arg cr "$1" --arg uid "$2" --arg pdb "writer-$1-pdb" '
     {"rhiza.mrchypark.dev/cluster-uid":$uid,"rhiza.mrchypark.dev/generation":"0"} as $labels
     | {apiVersion:"rhiza.mrchypark.dev/v1alpha2",kind:"RhizaCluster",
         metadata:{name:$cr,uid:$uid,namespace:"test"},
@@ -100,12 +99,4 @@ check 1 retired "$d/target" "$d/target"
 jq '.pdb="unrelated"' "$d/source" >"$d/bad"
 check 1 retired "$d/bad" "$d/target"
 check 1 retired "$d/missing" "$d/target"
-jq 'del(.items[1])' "$d/old" >"$d/live"
-check 1 opt-out "$d/source"
-jq '.items[0].spec.podDisruptionBudget.enabled=false' "$d/old" >"$d/live"
-check 1 opt-out "$d/source"
-check 1 present source "$old"
-jq 'del(.items[1]) | .items[0].spec.podDisruptionBudget.enabled=false' "$d/old" >"$d/live"
-check 0 opt-out "$d/source"
-check 0 opt-out source "$old"
-echo "managed PDB owner, retention, GC and opt-out fixtures passed"
+echo "managed PDB owner, retention and GC fixtures passed"

@@ -106,10 +106,6 @@ check(($base|length)==1;"one base required")
        # Bootstrap allows only the source. Bind live Service evidence and
        # the initial UID before permitting any GuardOnly recovery target.
        "request.operation == 'CREATE' && object.spec.logicalID == \($c.spec.logicalID|tojson) && object.spec.runtimeProfileRef.name == \($sdk.profile|tojson) && object.spec.runtimeProfileRef.key == 'runtime.json' && object.spec.applicationProtocol == 'rhiza-managed-request-append-only/v1' && object.spec.genesisIntent == 'Create' && !has(object.spec.persistentVolume) && " +
-       (if $c.spec.podDisruptionBudget.enabled==false then
-          "has(object.spec.podDisruptionBudget) && object.spec.podDisruptionBudget.enabled == false"
-        else
-          "(!has(object.spec.podDisruptionBudget) || object.spec.podDisruptionBudget.enabled == true)"
-        end) +
+       "!has(object.spec.podDisruptionBudget)" +
        " && object.spec.replicas == 3 && request.name == \($c.metadata.name|tojson) && request.userInfo.username == \($installer|tojson) && object.spec.automaticRecovery == \($c.spec.automaticRecovery|tojson)")
 ]

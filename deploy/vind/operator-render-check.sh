@@ -46,33 +46,29 @@ managed() {
 		--set-string image.digest=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef "$@"
 }
 managed >"$tmp/operator.yaml"
-# Leave the default budget to Rhiza. Only explicit false needs the new field.
+# The embedded Core SDK cannot decode an explicit budget. Leave it to Rhiza.
 managed_default() {
 	yq -o=json '.' "$1" | jq -se '
 	  ([.[]|select(.kind=="PodDisruptionBudget")]|length==0) and
 	  ([.[]|select(.kind=="RhizaCluster")|.spec|has("podDisruptionBudget")] == [false])' >/dev/null
 }
 managed_default "$tmp/operator.yaml"
-managed --set operator.podDisruptionBudget.enabled=true >"$tmp/explicit-on.yaml"
-managed_default "$tmp/explicit-on.yaml"
-for guard in true false; do
-	managed --set operator.guardOnly="$guard",operator.podDisruptionBudget.enabled=false >"$tmp/opt-out.yaml"
-	yq -o=json '.' "$tmp/opt-out.yaml" | jq -se '
-	  ([.[]|select(.kind=="RhizaCluster")|.spec.podDisruptionBudget] == [{"enabled":false}]) and
-	  ([.[]|select(.kind=="PodDisruptionBudget")]|length==0)' >/dev/null
-done
-for invalid in 'null' 'false' '{}' '{"enabled":"false"}' '{"enabled":0}' '{"enabled":null}' '{"enabled":true,"other":false}'; do
-	if managed --set-json "operator.podDisruptionBudget=$invalid" >"$tmp/bad-budget.log" 2>&1; then
-		echo "accepted invalid managed PDB: $invalid" >&2
+reject_budget() {
+	if "$@" >"$tmp/bad-budget.log" 2>&1; then
+		echo "accepted unsupported PDB override: $*" >&2
 		exit 1
 	fi
-	grep -F 'operator.podDisruptionBudget requires' "$tmp/bad-budget.log" >/dev/null
+	grep -F 'operator.podDisruptionBudget is unsupported by the embedded Rhiza Core SDK' "$tmp/bad-budget.log" >/dev/null
+}
+for guard in true false; do
+	for enabled in true false; do
+		reject_budget managed --set operator.guardOnly="$guard",operator.podDisruptionBudget.enabled="$enabled"
+	done
 done
-if ha --set operator.podDisruptionBudget.enabled=false >"$tmp/bad-budget.log" 2>&1; then
-	echo 'accepted managed budget override in direct HA' >&2
-	exit 1
-fi
-grep -F 'operator.podDisruptionBudget requires' "$tmp/bad-budget.log" >/dev/null
+for invalid in 'null' 'false' '{}' '{"enabled":"false"}' '{"enabled":0}' '{"enabled":null}' '{"enabled":true,"other":false}'; do
+	reject_budget managed --set-json "operator.podDisruptionBudget=$invalid"
+done
+reject_budget ha --set operator.podDisruptionBudget.enabled=false
 managed --set transport.managedRelay.enabled=true,transport.managedRelay.access.enabled=true,transport.managedRelay.pdb.enabled=true >"$tmp/relay.yaml"
 yq -o=json '.' "$tmp/relay.yaml" | jq -se '
   [.[]|select(.kind=="PodDisruptionBudget")|.spec.selector] ==

@@ -24,13 +24,8 @@ require(($source|length)==1 and ($service|length)==1)
     $b[0].spec.policyName==$id and $b[0].spec.validationActions==["Deny"] and
     $p[0].spec.paramKind==null and $b[0].spec.paramRef==null)
 | $p[0].spec.validations[0].expression as $base
-| require(($s.spec|has("podDisruptionBudget")|not) or
-    ($s.spec.podDisruptionBudget|IN({enabled:true},{enabled:false})))
-| (if $s.spec.podDisruptionBudget.enabled==false then
-     "has(object.spec.podDisruptionBudget) && object.spec.podDisruptionBudget.enabled == false"
-   else
-     "(!has(object.spec.podDisruptionBudget) || object.spec.podDisruptionBudget.enabled == true)"
-   end) as $budget
+| require($s.spec|has("podDisruptionBudget")|not)
+| "!has(object.spec.podDisruptionBudget)" as $budget
 | require($base|contains(" && "+$budget+" && "))
 | require(($base|contains("request.name == "+($name|tojson)+" && request.userInfo.username ==")) and
     ($base|endswith("object.spec.automaticRecovery == \"A\"")) and

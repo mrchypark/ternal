@@ -34,43 +34,9 @@ type contract struct {
 	GuardEnv any              `json:"guardEnv"`
 }
 
-// Operator 0.1.13 owns this field; Core 0.57.0 rejects it. Strip it only
-// from the SDK's copy. Admission still receives the original approved CR.
-func sdkInput(raw json.RawMessage) (json.RawMessage, bool) {
-	var cr, spec map[string]json.RawMessage
-	if json.Unmarshal(raw, &cr) != nil || json.Unmarshal(cr["spec"], &spec) != nil {
-		return nil, false
-	}
-	pdb, present := spec["podDisruptionBudget"]
-	if !present {
-		return raw, true
-	}
-	var compact bytes.Buffer
-	if json.Compact(&compact, pdb) != nil {
-		return nil, false
-	}
-	switch compact.String() {
-	case `{"enabled":true}`, `{"enabled":false}`:
-	default:
-		return nil, false
-	}
-	delete(spec, "podDisruptionBudget")
-	body, err := json.Marshal(spec)
-	if err != nil {
-		return nil, false
-	}
-	cr["spec"] = body
-	out, err := json.Marshal(cr)
-	return out, err == nil
-}
-
 func derive(in input) (contract, bool) {
 	secret := in.Secret
-	rawCR, ok := sdkInput(in.CR)
-	if !ok {
-		return contract{}, false
-	}
-	cluster, err := operator.DecodeV1Alpha2Cluster(rawCR)
+	cluster, err := operator.DecodeV1Alpha2Cluster(in.CR)
 	if err != nil || secret.Kind != "Secret" || !secret.Immutable {
 		return contract{}, false
 	}

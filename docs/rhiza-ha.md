@@ -399,12 +399,14 @@ Helm does not upgrade existing CRDs. Do not mutate shared schemas for tests.
 Use the matching chart CRD and Role (including `delete` on
 `policy/poddisruptionbudgets`). Keep the default writer PDB enabled:
 on a fresh NoPVC install it is owned by the generation's Deployment and
-allows one unavailable Pod. Only an explicitly approved
-`operator.podDisruptionBudget.enabled=false` opts out. The admission
-renderer validates this Operator-only field separately and omits it only
-from the Core v0.57.0 SDK decoder input. The original CR and recovery
-admission must retain the approved setting. Do not disable the PDB to
-work around a failed handoff or stale workload cleanup.
+allows one unavailable Pod. **Omit `spec.podDisruptionBudget` entirely.**
+Although the v0.1.13 CRD accepts this field, Ternal's Core v0.57.0
+strict decoder rejects it even with `enabled: true`. An isolated run
+with `enabled: false` put the application in a crash loop with
+`unknown field "podDisruptionBudget"`. Filtering the field in the
+admission renderer would not change what the application reads from
+Kubernetes. Initial and recovery admission therefore require its absence;
+the Operator default applies. PDB opt-out is not supported.
 
 1. Prepare a private runtime profile Secret in that namespace following the
    [Operator guide](https://github.com/mrchypark/rhiza/blob/v0.57.0/docs/operator-guide-ko.md).
