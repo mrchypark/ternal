@@ -43,7 +43,12 @@ observe() {
         ($w.metadata.ownerReferences|length)==1 and
         ($w.metadata.ownerReferences[0]|.controller==true and .apiVersion==$c.apiVersion and
           .kind==$c.kind and .name==$cr and .uid==$uid) and
-        (if $mode=="quiesced" then $w.spec.replicas==0 and ($w.status.replicas // 0)==0
+        # Retired writers remain 0/N Ready until TTL GC, not necessarily scaled to zero.
+        (if $mode=="quiesced" then
+           $w.metadata.generation!=null and $w.status.observedGeneration==$w.metadata.generation and
+           ($w.status.readyReplicas // 0)==0 and ($w.status.availableReplicas // 0)==0 and
+           ($w.status.replicas // 0)==$w.spec.replicas and
+           ($w.status.unavailableReplicas // 0)==$w.spec.replicas
          else $w.spec.replicas>0 and $w.status.readyReplicas==$w.spec.replicas end))
     | {context:$context,namespace:$ns,cluster:$cr,uid:$uid,deployment:$dep,deploymentUID:$w.metadata.uid,pdb:$name} as $id
     | [.items[]|select(.kind=="PodDisruptionBudget" and

@@ -61,10 +61,15 @@ check 0 retained "$d/source"
 check 1 retired "$d/source" "$d/target"
 check 1 retiring "$d/source" "$d/target"
 jq --arg uid "$new" '.items[0].status.retired={retiredAt:"2026-01-01T10:00:00Z",
-  successorUID:$uid,deploymentCleaned:false} | .items[2].spec.replicas=0 | .items[2].status={}' "$d/live" >"$d/retention"
+  successorUID:$uid,deploymentCleaned:false} | .items[2].metadata.generation=2
+  | .items[2].status={observedGeneration:2,replicas:3,unavailableReplicas:3}' "$d/live" >"$d/retention"
 cp "$d/retention" "$d/live"
 check 0 retiring "$d/source" "$d/target"
 check 1 retired "$d/source" "$d/target"
+for mutation in '.items[2].status.readyReplicas=1' '.items[2].status.observedGeneration=1'; do
+  jq "$mutation" "$d/retention" >"$d/live"
+  check 1 retiring "$d/source" "$d/target"
+done
 jq 'del(.items[1])' "$d/retention" >"$d/live"
 check 1 retiring "$d/source" "$d/target"
 for idx in 0 1; do
