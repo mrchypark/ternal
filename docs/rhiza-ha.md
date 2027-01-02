@@ -13,8 +13,9 @@ acknowledgements depend on archive persistence.
 Losing a Pod loses its WAL and voter identity. A container restart that retains
 its data directory is different from a replacement Pod. The direct StatefulSet's
 `OnDelete` is not fencing or recovery. Ordinary managed mode can repair one
-voter at a time under a surviving quorum. In GuardOnly the original installer
-may scale the source RhizaCluster from 3 to 5 voters or back through its
+voter at a time under a surviving quorum. In GuardOnly, after the
+[explicit controller opt-in](#opt-in-to-guarded-scaling), the original
+installer may scale the source RhizaCluster from 3 to 5 voters or back through its
 `/scale` subresource, never the underlying Deployment or ReplicaSet. Enable
 reconfiguration and wait for the operator's applied voter set to converge
 before another step. Never overlap scaling and recovery. A new Pod alone is not a voter.
@@ -284,9 +285,49 @@ modes before testing quorum loss. Do not manufacture that annotation.
 Confirm the same Service UID switches to a new cluster UID only after the
 old HEAD is sealed, authenticated target probes pass, and the certified cut
 is applied. Check acknowledged application records, failed old-writer
-mutations and a new write. No scaling, ordinary Pod replacement, PVC or
+mutations and a new write. No concurrent scaling, ordinary Pod replacement, PVC or
 automatic recovery chaining. Sustained operator isolation can trigger
 recovery even with a healthy writer quorum.
+
+### Opt in to guarded scaling
+
+By default the installer can request a new desired count on the source CR,
+but the fixed-scale policy blocks the controller's Deployment scale steps.
+Do not change the desired count before opting in. Start from three healthy
+genesis voters with reconfiguration enabled, the Service armed and still
+selecting this source, no pending repair, recovery or trust-anchor write.
+Use the original reviewed `managed.json`, a private working directory and
+the exact source Deployment name verified against its owner and genesis UID.
+Only the platform policy owner should apply this cluster-scoped patch.
+
+```sh
+set -eu
+umask 077
+policy="ternal-managed-fixed-scale-$ns"
+kubectl -n "$ns" get rhizacluster ternal -o json >source.json
+kubectl -n "$ns" get deployment "$writer" -o json >writer.json
+jq -e --slurpfile source source.json --slurpfile writer writer.json \
+  -f deploy/security/managed-scale-opt-in.jq managed.json >scale.patch
+jq -e '[.[0], (.[2] | .op="test"), (.[1] | .op="replace")]' scale.patch >restore.patch
+kubectl patch validatingadmissionpolicy "$policy" --type=json --patch-file=scale.patch
+```
+
+Inspect the active policy and binding for CEL errors before proceeding.
+The exception permits only the namespace's official operator account to
+update the specified Deployment name and UID via `/scale`, by one replica
+within 3–5. It does not authorize user Deployment or ReplicaSet scaling.
+The **operator**, not this admission rule, validates the ReplicaStep proof,
+expiry, voter membership and sequencing. The installer requests the final
+count via `kubectl -n "$ns" scale rhizacluster/ternal --current-replicas=3 --replicas=5`.
+Wait for the applied count, distinct voter IDs and readiness to converge and
+the step to clear before requesting 5→3 by the same route.
+
+After convergence, restore the original rule before a DR exercise with
+`kubectl patch validatingadmissionpolicy "$policy" --type=json --patch-file=restore.patch`.
+This removes permission; it does **not** undo membership changes. Never
+restore mid-step, force a failed patch, mutate a writer directly or reuse
+an exception after cutover. If a step stalls, preserve the CR, step,
+Service and admission evidence and reconcile with the operator first.
 
 ## Managed HA installation after guard qualification
 

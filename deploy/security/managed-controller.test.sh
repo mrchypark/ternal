@@ -35,4 +35,30 @@ reject "$fixture" rhiza-managed-host fixture
 reject "$fixture" rhiza-operator other
 reject "$out" rhiza-operator fixture
 reject '{"kind":"List","items":[{"kind":"Namespace","metadata":{"name":"fixture"}}]}' rhiza-operator fixture
+# The optional second stage can only extend the original expression for one
+# live writer. Actual CEL decisions require the isolated Kubernetes suite.
+source_cr='[{"apiVersion":"rhiza.mrchypark.dev/v1alpha2","kind":"RhizaCluster","metadata":{"name":"ternal","namespace":"fixture","uid":"11111111-1111-1111-1111-111111111111"},"spec":{"replicas":3},"status":{"applicationInit":{"state":"Consumed"},"bootstrapPlan":{"reconfiguration":true},"genesis":{"deploymentUID":"22222222-2222-2222-2222-222222222222"}}}]'
+writer='[{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"namespace":"fixture","name":"rhiza-0123456789abcdefabcd-g0","uid":"22222222-2222-2222-2222-222222222222","ownerReferences":[{"controller":true,"apiVersion":"rhiza.mrchypark.dev/v1alpha2","kind":"RhizaCluster","name":"ternal","uid":"11111111-1111-1111-1111-111111111111"}]},"spec":{"replicas":3,"template":{"spec":{"serviceAccountName":"rhiza-managed-host"}}},"status":{"readyReplicas":3}}]'
+scale_patch() {
+  printf '%s\n' "$out" | jq -e --argjson source "$source_cr" --argjson writer "$1" -f "$d/managed-scale-opt-in.jq"
+}
+patch=$(scale_patch "$writer")
+printf '%s\n' "$patch" | jq -e '
+  .[1].value as $base | .[2].value as $new |
+  length==3 and .[0]=={op:"test",path:"/metadata/name",value:"ternal-managed-fixed-scale-fixture"} and
+  .[1].op=="test" and .[1].path==.[2].path and .[2].op=="replace" and
+  ($base|contains("system:serviceaccount:fixture:rhiza-operator")|not) and
+  ($new|startswith("("+$base+") || (")) and
+  (["request.resource.resource == \u0027deployments\u0027","request.subResource == \u0027scale\u0027",
+    "request.userInfo.username == \"system:serviceaccount:fixture:rhiza-operator\"",
+    "request.name == \"rhiza-0123456789abcdefabcd-g0\"","oldObject.metadata.uid == \"22222222-2222-2222-2222-222222222222\"",
+    "object.metadata.uid == oldObject.metadata.uid","oldObject.spec.replicas in [3, 4, 5]",
+    "object.spec.replicas in [3, 4, 5]","object.spec.replicas in [oldObject.spec.replicas - 1, oldObject.spec.replicas + 1]"] |
+    all(.[]; . as $needle | $new | contains($needle)))' >/dev/null
+for change in '.[0].metadata.uid="33333333-3333-3333-3333-333333333333"' '.[0].metadata.ownerReferences[0].uid="other"' '.[0].metadata.namespace="other"' '.[0].metadata.name="rhiza-operator"' '.[0].status.readyReplicas=2' '.+.'; do
+  if scale_patch "$(printf '%s\n' "$writer" | jq "$change")" >/dev/null 2>&1; then
+    echo "unsafe writer accepted: $change" >&2
+    exit 1
+  fi
+done
 echo "Managed controller overlay render checks passed"
