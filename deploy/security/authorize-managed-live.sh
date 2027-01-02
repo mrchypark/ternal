@@ -31,6 +31,31 @@ id=ternal-managed-cluster-$ns
 get() {
     kubectl --context "$context" --namespace "$ns" --request-timeout=15s get "$1" "$2" -o json
 }
+workload_policy() {
+    name=$(jq -er --arg k "$1" '[.items[]|select(.kind=="ValidatingAdmissionPolicy" and
+      (.metadata.name|startswith("ternal-trustguard-api-"+$k+"-")))]|select(length==1)|.[0].metadata.name' "$t/managed")
+    get validatingadmissionpolicy "$name" >"$t/$1"
+    get validatingadmissionpolicybinding "$name-binding" >"$t/$1.binding"
+    # Default only the reviewed manifests; never repair missing live fields.
+    jq -e --arg name "$name" --arg ns "$ns" --slurpfile n "$t/namespace" --slurpfile m "$t/managed" --slurpfile b "$t/$1.binding" '
+      def approved($kind;$n):
+        [$m[0].items[]|select(.kind==$kind and .metadata.name==$n)]|select(length==1)|.[0];
+      def matches($expected):
+        .apiVersion==$expected.apiVersion and .kind==$expected.kind and .metadata.name==$expected.metadata.name and
+        .metadata.deletionTimestamp==null and all(.metadata.uid,.metadata.resourceVersion; type=="string" and length>0)
+        and .spec==$expected.spec;
+      {matchPolicy:"Equivalent",namespaceSelector:{},objectSelector:{}} as $defaults |
+      (approved("ValidatingAdmissionPolicy";$name)|.spec.matchConstraints |= ($defaults+.)) as $p |
+      (approved("ValidatingAdmissionPolicyBinding";$name+"-binding")|.spec.matchResources |= ($defaults+.)) as $binding |
+      ($binding.spec.matchResources.namespaceSelector.matchLabels["ternal.dev/trustguard-scope"]) as $label |
+      $p.spec.failurePolicy=="Fail" and $binding.spec.policyName==$name and $binding.spec.validationActions==["Deny"] and
+      ($label|type=="string" and length>0) and $n[0].metadata.name==$ns and
+      $n[0].metadata.labels["ternal.dev/trustguard-scope"]==$label and $n[0].metadata.deletionTimestamp==null and
+      all($n[0].metadata.uid,$n[0].metadata.resourceVersion; type=="string" and length>0) and
+      matches($p) and .metadata.generation!=null and .status.observedGeneration==.metadata.generation and
+      (.status.typeChecking.expressionWarnings // [] | length)==0 and
+      ($b|length)==1 and ($b[0]|matches($binding))' "$t/$1" >/dev/null
+}
 stage=preflight
 jq -e --slurpfile source "$t/source" --slurpfile service "$t/service" \
     -f "$dir/managed-recovery-opt-in.jq" "$t/managed" >"$t/base"
@@ -98,17 +123,14 @@ case "$phase" in
         green=rhiza-dr-${target#rhiza-profile-}
         get rhizaclusters.rhiza.mrchypark.dev "$green" >"$t/green"
         jq -e --slurpfile a "$t/approval" '.metadata.uid==$a[0].greenUID' "$t/green" >/dev/null
+        get namespace "$ns" >"$t/namespace"
         for kind in pods workloads; do
-            name=$(jq -er --arg k "$kind" '[.items[]|select(.kind=="ValidatingAdmissionPolicy" and
-              (.metadata.name|startswith("ternal-trustguard-api-"+$k+"-")))]|select(length==1)|.[0].metadata.name' "$t/managed")
-            get validatingadmissionpolicy "$name" >"$t/$kind"
-            jq -e --slurpfile m "$t/managed" '. as $p | any($m[0].items[];
-              .metadata.name==$p.metadata.name and .spec.validations==$p.spec.validations and
-              .spec.variables==$p.spec.variables and .spec.failurePolicy==$p.spec.failurePolicy)' "$t/$kind" >/dev/null
+            workload_policy "$kind"
             jq -e --slurpfile source "$t/current" --slurpfile green "$t/green" --slurpfile profile "$t/successor" \
                 -f "$dir/managed-live-workload.jq" "$t/$kind" >"$t/$kind.patch"
             jq -e --slurpfile patch "$t/$kind.patch" 'select(.metadata.resourceVersion|length>0) |
-              [{op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion}]+$patch[0]' "$t/$kind" >"$t/$kind.cas"
+              [{op:"test",path:"/metadata/uid",value:.metadata.uid},
+               {op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion}]+$patch[0]' "$t/$kind" >"$t/$kind.cas"
         done
         jq -n --slurpfile pods "$t/pods.cas" --slurpfile workloads "$t/workloads.cas" \
             '{pods:$pods[0],workloads:$workloads[0]}' >"$t/result" ;;
@@ -120,5 +142,14 @@ for f in vap binding successor; do cmp -s "$t/$f.old" "$t/$f"; done
 if [ "$phase" = workload ]; then
     get rhizaclusters.rhiza.mrchypark.dev "$green" >"$t/after"
     jq -e --slurpfile g "$t/green" '.metadata.uid==$g[0].metadata.uid and .spec==$g[0].spec and .metadata.deletionTimestamp==null' "$t/after" >/dev/null
+    get namespace "$ns" >"$t/namespace.after"
+    cmp -s "$t/namespace" "$t/namespace.after"
+    for kind in pods workloads; do
+        mv "$t/$kind" "$t/$kind.old"
+        mv "$t/$kind.binding" "$t/$kind.binding.old"
+        workload_policy "$kind"
+        cmp -s "$t/$kind.old" "$t/$kind"
+        cmp -s "$t/$kind.binding.old" "$t/$kind.binding"
+    done
 fi
 cat "$t/result"

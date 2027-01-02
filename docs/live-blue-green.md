@@ -25,7 +25,8 @@ an independently approved, access-controlled, read-only directory with:
 
 Keep this material and outputs private (umask 077, protected temporary
 storage, no shell tracing or logging). The reviewer needs GET on the CRs,
-Service, handoff ConfigMap, named Secrets and admission objects. The renderer
+Service, handoff ConfigMap, named Secrets, namespace, admission policies
+and their bindings. The renderer
 only reads; never pipe its output directly to kubectl. Example:
 
 ```sh

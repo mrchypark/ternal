@@ -11,6 +11,10 @@ if [ "${0##*/}" = kubectl ]; then
             if [ -f "$T/swap" ] && [ -f "$T/read" ]; then jq '.metadata.uid="changed"' "$T/target"
             else touch "$T/read"; cat "$T/target"; fi ;;
         rhizaclusters.rhiza.mrchypark.dev:ternal) cat "$T/current" ;;
+        rhizaclusters.rhiza.mrchypark.dev:rhiza-dr-*) cat "$T/green" ;;
+        namespace:fixture|validatingadmissionpolicy*:ternal-trustguard-api-*)
+            if [ -f "$T/$8.seen" ] && [ -f "$T/$8.after" ]; then cat "$T/$8.after"
+            else touch "$T/$8.seen"; cat "$T/$8"; fi ;;
         validatingadmissionpolicy:ternal-managed-cluster-fixture) cat "$T/vap" ;;
         validatingadmissionpolicybinding:ternal-managed-cluster-fixture-binding) cat "$T/binding" ;;
         *) exit 2 ;;
@@ -30,7 +34,8 @@ cp "$live/before" "$T/source.json"
 jq '.metadata.uid="original"|.metadata.resourceVersion="10"' "$base/profile" >"$T/profile.json"
 cp "$T/profile.json" "$T/source-secret"
 jq -n '{context:"fixture",installer:"kubernetes-admin",revision:"green-1",
-    targetName:("rhiza-profile-"+("a"*40)),targetUID:"successor",targetRV:"42"}' >"$T/approval.json"
+    targetName:("rhiza-profile-"+("a"*40)),targetUID:"33333333-3333-3333-3333-333333333333",targetRV:"42",
+    greenUID:"44444444-4444-4444-4444-444444444444"}' >"$T/approval.json"
 jq '.metadata.generation=2|.spec.workload.podTemplate.metadata.annotations={"ternal.dev/revision":"green-1"}' "$live/before" >"$T/current"
 jq --slurpfile c "$T/current" --slurpfile a "$T/approval.json" '
   .metadata.name=$a[0].targetName | .metadata.uid=$a[0].targetUID | .metadata.resourceVersion="42" |
@@ -63,3 +68,53 @@ rm "$T/swap"
 jq '.metadata.uid="replaced"' "$T/profile.json" >"$T/source-secret"
 check fail
 echo "live target SDK comparison, UID and reread checks passed"
+cp "$T/profile.json" "$T/source-secret"
+check pass
+jq --slurpfile patch "$T/out" '.spec.validations[0].expression=$patch[0][-1].value' "$T/vap" >"$T/approved"
+mv "$T/approved" "$T/vap"
+jq --slurpfile a "$T/approval.json" '.metadata.annotations["rhiza.mrchypark.dev/recovery-parent-uid"]=.metadata.uid |
+  .metadata.uid=$a[0].greenUID | .metadata.name=($a[0].targetName|sub("rhiza-profile";"rhiza-dr")) |
+  .spec.runtimeProfileRef.name=$a[0].targetName' "$T/current" >"$T/green"
+jq '.items[0]|.metadata.uid="ns"|.metadata.resourceVersion="1"' "$T/managed.json" >"$T/fixture"
+for kind in pods workloads; do
+    jq --arg k "$kind" '.items[]|select(.kind=="ValidatingAdmissionPolicy" and
+      (.metadata.name|startswith("ternal-trustguard-api-"+$k+"-"))) |
+      .metadata += {uid:$k,resourceVersion:"12",generation:2} | .status.observedGeneration=2 |
+      .spec.matchConstraints += {matchPolicy:"Equivalent",objectSelector:{},namespaceSelector:{}}' "$T/managed.json" >"$T/$kind"
+    name=$(jq -er .metadata.name "$T/$kind")
+    cp "$T/$kind" "$T/$name"
+    jq --arg n "$name-binding" '.items[]|select(.metadata.name==$n) |
+      .metadata += {uid:$n,resourceVersion:"13"} |
+      .spec.matchResources += {matchPolicy:"Equivalent",objectSelector:{}}' "$T/managed.json" >"$T/$name-binding"
+done
+workload() {
+    rm -f "$T"/*.seen
+    if sh "$d/authorize-managed-live.sh" workload fixture "$T" >"$T/out" 2>"$T/err"; then
+        [ "$1" = pass ] || exit 1
+        jq -e 'all(.pods,.workloads; .[0].path=="/metadata/uid" and .[1].value=="12")' "$T/out" >/dev/null
+    else
+        [ "$1" = fail ] && [ ! -s "$T/out" ] || { cat "$T/err" >&2; exit 1; }
+    fi
+}
+workload pass
+for kind in pods workloads; do
+    name=$(jq -er .metadata.name "$T/$kind")
+    mv "$T/$name-binding" "$T/original-binding"
+    workload fail
+    jq '.spec.validationActions=["Warn"]' "$T/original-binding" >"$T/$name-binding"
+    workload fail
+    mv "$T/original-binding" "$T/$name-binding"
+    jq '.spec.matchConstraints.resourceRules[0].operations=["CREATE"]' "$T/$kind" >"$T/$name"
+    workload fail
+    cp "$T/$kind" "$T/$name"
+    for f in "$name" "$name-binding"; do
+        for change in '.metadata.uid="replacement"' '.metadata.resourceVersion="999"'; do
+            jq "$change" "$T/$f" >"$T/$f.after"
+            workload fail
+        done
+        rm "$T/$f.after"
+    done
+done
+jq 'del(.metadata.labels)' "$T/fixture" >"$T/fixture.after"
+workload fail
+echo "workload and Pod policy scope, binding and identity checks passed"
